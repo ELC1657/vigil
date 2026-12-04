@@ -1,0 +1,33 @@
+{
+  "Event": {
+    "#attributes": {
+      "xmlns": "http://schemas.microsoft.com/win/2004/08/events/event"
+    },
+    "System": {
+      "Provider": {
+        "#attributes": {
+          "Name": "Microsoft-Windows-Security-Auditing"
+        }
+      },
+      "EventID": 4769,
+      "TimeCreated": {
+        "#attributes": {
+          "SystemTime": "2024-03-10T09:30:00Z"
+        }
+      },
+      "EventRecordID": 1003,
+      "Channel": "Security",
+      "Computer": "DC01.corp.local",
+      "Security": null
+    },
+    "EventData": {
+      "TargetUserName": "alice@CORP.LOCAL",
+      "TargetDomainName": "CORP.LOCAL",
+      "ServiceName": "svc_sql",
+      "TicketOptions": "0x40810000",
+      "TicketEncryptionType": "0x17",
+      "IpAddress": "::1",
+      "Status": "0x0"
+    }
+  }
+}

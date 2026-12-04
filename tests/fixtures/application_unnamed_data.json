@@ -1,0 +1,34 @@
+{
+  "Event": {
+    "#attributes": {
+      "xmlns": "http://schemas.microsoft.com/win/2004/08/events/event"
+    },
+    "System": {
+      "Provider": {
+        "#attributes": {
+          "Name": "MSSQLSERVER"
+        }
+      },
+      "EventID": 18456,
+      "TimeCreated": {
+        "#attributes": {
+          "SystemTime": "2024-03-10T08:00:00Z"
+        }
+      },
+      "EventRecordID": 4001,
+      "Channel": "Application",
+      "Computer": "SQL01",
+      "Security": null
+    },
+    "EventData": {
+      "Data": {
+        "#text": [
+          "sa",
+          " Reason: Password did not match.",
+          " [CLIENT: 10.0.0.66]"
+        ]
+      },
+      "Binary": "1848"
+    }
+  }
+}

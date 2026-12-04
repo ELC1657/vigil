@@ -1,0 +1,29 @@
+{
+  "Event": {
+    "#attributes": {
+      "xmlns": "http://schemas.microsoft.com/win/2004/08/events/event"
+    },
+    "System": {
+      "Provider": {
+        "#attributes": {
+          "Name": ""
+        }
+      },
+      "EventID": 0,
+      "TimeCreated": {
+        "#attributes": {
+          "SystemTime": "2021-08-17T12:26:48.5710228Z"
+        }
+      },
+      "EventRecordID": 0,
+      "Channel": null,
+      "Computer": "LAPTOP01",
+      "Security": null
+    },
+    "ProcessingErrorData": {
+      "ErrorCode": 15003,
+      "DataItemName": null,
+      "EventPayload": "00"
+    }
+  }
+}

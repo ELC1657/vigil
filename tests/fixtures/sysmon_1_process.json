@@ -1,0 +1,39 @@
+{
+  "Event": {
+    "#attributes": {
+      "xmlns": "http://schemas.microsoft.com/win/2004/08/events/event"
+    },
+    "System": {
+      "Provider": {
+        "#attributes": {
+          "Name": "Microsoft-Windows-Sysmon"
+        }
+      },
+      "EventID": 1,
+      "TimeCreated": {
+        "#attributes": {
+          "SystemTime": "2024-03-10T09:20:11.5Z"
+        }
+      },
+      "EventRecordID": 2001,
+      "Channel": "Microsoft-Windows-Sysmon/Operational",
+      "Computer": "WS01.corp.local",
+      "Security": {
+        "#attributes": {
+          "UserID": "S-1-5-18"
+        }
+      }
+    },
+    "EventData": {
+      "RuleName": "-",
+      "UtcTime": "2024-03-10 09:20:11.500",
+      "ProcessId": 4242,
+      "Image": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+      "CommandLine": "powershell.exe -nop -w hidden -enc SQBFAFgA",
+      "User": "CORP\\alice",
+      "LogonId": "0x1A2B3C",
+      "ParentImage": "C:\\Program Files\\Microsoft Office\\root\\Office16\\WINWORD.EXE",
+      "ParentCommandLine": "\"WINWORD.EXE\" /n invoice.docm"
+    }
+  }
+}

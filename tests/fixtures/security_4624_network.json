@@ -1,0 +1,40 @@
+{
+  "Event": {
+    "#attributes": {
+      "xmlns": "http://schemas.microsoft.com/win/2004/08/events/event"
+    },
+    "System": {
+      "Provider": {
+        "#attributes": {
+          "Name": "Microsoft-Windows-Security-Auditing"
+        }
+      },
+      "EventID": 4624,
+      "TimeCreated": {
+        "#attributes": {
+          "SystemTime": "2024-03-10T09:15:02.1234567Z"
+        }
+      },
+      "EventRecordID": 1001,
+      "Channel": "Security",
+      "Computer": "DC01.corp.local",
+      "Security": null
+    },
+    "EventData": {
+      "SubjectUserSid": "S-1-0-0",
+      "SubjectUserName": "-",
+      "SubjectDomainName": "-",
+      "SubjectLogonId": "0x0",
+      "TargetUserName": "alice",
+      "TargetDomainName": "CORP",
+      "TargetLogonId": "0x1A2B3C",
+      "LogonType": 3,
+      "LogonProcessName": "NtLmSsp ",
+      "AuthenticationPackageName": "NTLM",
+      "WorkstationName": "WS-ATTACKER",
+      "ProcessName": "-",
+      "IpAddress": "::ffff:10.0.0.66",
+      "IpPort": "49812"
+    }
+  }
+}

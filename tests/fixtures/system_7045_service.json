@@ -1,0 +1,40 @@
+{
+  "Event": {
+    "#attributes": {
+      "xmlns": "http://schemas.microsoft.com/win/2004/08/events/event"
+    },
+    "System": {
+      "Provider": {
+        "#attributes": {
+          "Name": "Service Control Manager"
+        }
+      },
+      "EventID": {
+        "#attributes": {
+          "Qualifiers": 16384
+        },
+        "#text": 7045
+      },
+      "TimeCreated": {
+        "#attributes": {
+          "SystemTime": "2024-03-10T09:25:00.0000000Z"
+        }
+      },
+      "EventRecordID": 3001,
+      "Channel": "System",
+      "Computer": "WS01.corp.local",
+      "Security": {
+        "#attributes": {
+          "UserID": "S-1-5-21-1-2-3-1108"
+        }
+      }
+    },
+    "EventData": {
+      "ServiceName": "updsvc",
+      "ImagePath": "%COMSPEC% /c whoami",
+      "ServiceType": "user mode service",
+      "StartType": "demand start",
+      "AccountName": "LocalSystem"
+    }
+  }
+}
