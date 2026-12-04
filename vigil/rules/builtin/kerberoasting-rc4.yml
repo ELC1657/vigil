@@ -1,0 +1,30 @@
+id: kerberoasting-rc4
+title: Kerberoasting (RC4 service ticket requested)
+description: >
+  A Kerberos service ticket was issued with RC4-HMAC encryption (0x17) for a
+  user-backed service account. Kerberoasting tools request RC4 tickets because
+  they are much faster to crack offline than AES. Tickets for krbtgt and for
+  computer accounts ($) are excluded: computer passwords are long and random
+  and not worth cracking, so they are noise.
+severity: high
+attack:
+  - technique: T1558.003
+    name: "Steal or Forge Kerberos Tickets: Kerberoasting"
+    tactic: credential-access
+logic:
+  type: single
+  match:
+    channel: Security
+    event_id: 4769
+    TicketEncryptionType: "0x17"
+    Status: "0x0"
+  exclude:
+    - ServiceName|startswith: krbtgt
+    - ServiceName|endswith: "$"
+    - target_user|endswith: "$"
+false_positives:
+  - Older applications, appliances or service accounts configured for RC4 only (msDS-SupportedEncryptionTypes). Check whether the same account requests RC4 tickets every day.
+  - Environments where AES has not been enabled for service accounts at all; there, a single RC4 ticket is weak evidence and a burst of many different services from one account is the better signal.
+references:
+  - https://attack.mitre.org/techniques/T1558/003/
+  - https://learn.microsoft.com/en-us/windows/security/threat-protection/auditing/event-4769

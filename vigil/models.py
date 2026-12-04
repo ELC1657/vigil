@@ -4,10 +4,37 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from enum import IntEnum
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from vigil.rules.schema import Rule
 
 
-@dataclass(slots=True)
+class Severity(IntEnum):
+    """Ordered, so severities compare and sort naturally (HIGH > MEDIUM)."""
+
+    LOW = 1
+    MEDIUM = 2
+    HIGH = 3
+    CRITICAL = 4
+
+    @classmethod
+    def parse(cls, value: str) -> Severity:
+        try:
+            return cls[value.strip().upper()]
+        except KeyError:
+            names = ", ".join(s.label for s in cls)
+            raise ValueError(f"unknown severity {value!r} (expected one of: {names})") from None
+
+    @property
+    def label(self) -> str:
+        return self.name.lower()
+
+
+# Event is compared by identity (eq=False): two records are never "the same event"
+# just because their fields match, and identity makes Events hashable for sets.
+@dataclass(slots=True, eq=False)
 class Event:
     """One Windows event record, normalised into a channel-independent shape.
 
@@ -89,3 +116,54 @@ _NORMALISED = frozenset(
         "command_line",
     }
 )
+
+
+@dataclass(slots=True, frozen=True)
+class Technique:
+    """A MITRE ATT&CK technique, with the tactic(s) it serves."""
+
+    id: str  # "T1558.003"
+    name: str  # "Steal or Forge Kerberos Tickets: Kerberoasting"
+    tactics: tuple[str, ...]  # ("credential-access",)
+
+    @property
+    def url(self) -> str:
+        return "https://attack.mitre.org/techniques/" + self.id.replace(".", "/") + "/"
+
+
+@dataclass(slots=True, eq=False)
+class Detection:
+    """One rule firing: the rule, the event(s) that triggered it and why.
+
+    A single-event rule produces one Detection per matching event. A threshold
+    rule produces one Detection per burst, holding every event in that burst.
+    """
+
+    rule: Rule
+    events: list[Event]
+    reasons: list[str] = field(default_factory=list)  # human-readable "why it matched"
+    group: dict[str, str] = field(default_factory=dict)  # threshold group key, e.g. source_ip
+
+    @property
+    def severity(self) -> Severity:
+        return self.rule.severity
+
+    @property
+    def first_seen(self) -> datetime:
+        return min(e.timestamp for e in self.events)
+
+    @property
+    def last_seen(self) -> datetime:
+        return max(e.timestamp for e in self.events)
+
+    @property
+    def hosts(self) -> list[str]:
+        return sorted({e.computer for e in self.events if e.computer})
+
+    @property
+    def users(self) -> list[str]:
+        seen: dict[str, str] = {}
+        for event in self.events:
+            for user in event.users:
+                seen.setdefault(user.lower(), user)
+        return sorted(seen.values(), key=str.lower)

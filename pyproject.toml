@@ -9,6 +9,8 @@ description = "Offline Windows attack-log hunter: detection rules, MITRE ATT&CK 
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Emiliano Compassi" }]
 dependencies = [
     "evtx>=0.15.0",
     "typer>=0.12",

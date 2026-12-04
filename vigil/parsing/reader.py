@@ -89,19 +89,26 @@ def read_path(
     path: Path,
     stats: ParseStats | None = None,
     progress: ProgressCallback | None = None,
+    keep_raw: bool = False,
 ) -> Iterator[Event]:
-    """Stream Events from a file or folder. Fills ``stats`` as it goes."""
+    """Stream Events from a file or folder. Fills ``stats`` as it goes.
+
+    ``keep_raw`` attaches the full record to each Event. The detection engine
+    uses it and then drops raw from every event that did not match a rule.
+    """
     stats = stats if stats is not None else ParseStats()
     files = find_evtx_files(path)
     for done, file in enumerate(files, start=1):
         file_stats = FileStats(path=file)
         stats.files.append(file_stats)
-        yield from read_file(file, file_stats)
+        yield from read_file(file, file_stats, keep_raw=keep_raw)
         if progress is not None:
             progress(file_stats, done, len(files))
 
 
-def read_file(path: Path, stats: FileStats | None = None) -> Iterator[Event]:
+def read_file(
+    path: Path, stats: FileStats | None = None, keep_raw: bool = False
+) -> Iterator[Event]:
     """Stream Events from one .evtx file without ever raising on bad data."""
     stats = stats if stats is not None else FileStats(path=path)
     try:
@@ -116,7 +123,7 @@ def read_file(path: Path, stats: FileStats | None = None) -> Iterator[Event]:
     while True:
         batch, finished = _next_batch(records, stats)
         for item in batch:
-            event = _to_event(item, source, stats)
+            event = _to_event(item, source, stats, keep_raw)
             if event is not None:
                 stats.events += 1
                 yield event
@@ -200,9 +207,11 @@ def _next_batch(
     return batch, finished
 
 
-def _to_event(item: dict[str, Any], source: str, stats: FileStats) -> Event | None:
+def _to_event(
+    item: dict[str, Any], source: str, stats: FileStats, keep_raw: bool = False
+) -> Event | None:
     try:
-        return normalise(json.loads(item["data"]), source_file=source)
+        return normalise(json.loads(item["data"]), source_file=source, keep_raw=keep_raw)
     except (KeyError, TypeError, ValueError, NormaliseError) as exc:
         stats.bad_records += 1
         log.debug("%s record %s: %s", source, item.get("event_record_id"), exc)

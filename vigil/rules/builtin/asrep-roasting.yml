@@ -1,0 +1,26 @@
+id: asrep-roasting
+title: AS-REP roasting (TGT issued without pre-authentication)
+description: >
+  A Kerberos TGT was issued for an account with pre-authentication disabled
+  (PreAuthType 0). For such accounts anyone can request an AS-REP, and part of
+  it is encrypted with the account's password hash, so it can be cracked
+  offline without ever knowing the password.
+severity: high
+attack:
+  - technique: T1558.004
+    name: "Steal or Forge Kerberos Tickets: AS-REP Roasting"
+    tactic: credential-access
+logic:
+  type: single
+  match:
+    channel: Security
+    event_id: 4768
+    PreAuthType: "0"
+    Status: "0x0"
+  exclude:
+    - target_user|endswith: "$"
+false_positives:
+  - Accounts that legitimately have "Do not require Kerberos preauthentication" set, usually for old Unix or appliance integrations. These fire every time they log on; the setting itself is the finding and should be reviewed.
+references:
+  - https://attack.mitre.org/techniques/T1558/004/
+  - https://learn.microsoft.com/en-us/windows/security/threat-protection/auditing/event-4768

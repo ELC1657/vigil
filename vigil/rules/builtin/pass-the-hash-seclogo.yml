@@ -1,0 +1,27 @@
+id: pass-the-hash-seclogo
+title: Possible pass-the-hash (logon type 9 via seclogo)
+description: >
+  A logon with type 9 (NewCredentials) through the seclogo logon process. This
+  is what Mimikatz sekurlsa::pth and similar tools produce on the machine where
+  the stolen hash is used: a new process runs locally as the same user but
+  presents the injected credentials on the network. Legitimate "runas /netonly"
+  produces the same event, so treat this as an indicator to correlate (e.g.
+  with network logons from this host right after), not as proof.
+severity: medium
+attack:
+  - technique: T1550.002
+    name: "Use Alternate Authentication Material: Pass the Hash"
+    tactic: [defense-evasion, lateral-movement]
+logic:
+  type: single
+  match:
+    channel: Security
+    event_id: 4624
+    logon_type: 9
+    logon_process: seclogo
+false_positives:
+  - Administrators using "runas /netonly" to reach another domain or a management tool with different credentials.
+  - Some management software that launches helpers with alternate network credentials.
+references:
+  - https://attack.mitre.org/techniques/T1550/002/
+  - https://learn.microsoft.com/en-us/windows/security/threat-protection/auditing/event-4624

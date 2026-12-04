@@ -1,0 +1,23 @@
+id: brute-force-single-account
+title: Brute force against a single account
+description: >
+  Repeated authentication failures for one account from the same source IP in a
+  short time, consistent with password guessing against that account.
+severity: medium
+attack:
+  - technique: T1110.001
+    name: "Brute Force: Password Guessing"
+    tactic: credential-access
+logic:
+  type: threshold
+  match:
+    channel: Security
+    event_id: [4625, 4771]
+  group_by: [source_ip, target_user]
+  threshold: 10
+  window: 5m
+false_positives:
+  - A user, phone or mapped drive retrying a stale password after a password change.
+  - A misconfigured service or scheduled task with an outdated stored credential.
+references:
+  - https://attack.mitre.org/techniques/T1110/001/
