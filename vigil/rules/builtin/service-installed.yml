@@ -11,6 +11,7 @@ attack:
   - technique: T1543.003
     name: "Create or Modify System Process: Windows Service"
     tactic: [persistence, privilege-escalation]
+details: '{ServiceName}: {ImagePath|ServiceFileName}'
 logic:
   type: single
   match:

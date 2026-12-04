@@ -26,6 +26,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import timedelta
 
+from vigil.engine.postprocess import describe, event_identity, merge, suppress
 from vigil.models import Detection, Event
 from vigil.rules.schema import Rule, SequenceLogic, SingleLogic, ThresholdLogic
 
@@ -39,6 +40,10 @@ class Engine:
         # event_id -> rules that can match it; rules without an event_id filter see everything
         self._by_event_id: dict[int, list[Rule]] = defaultdict(list)
         self._any_event: list[Rule] = []
+        # The same Windows event can be in two files (two exports of one log).
+        # Matching events are remembered so a second copy is not counted again.
+        self._first_copy: dict[tuple[str, str, int, str], Event] = {}
+        self._copies: dict[int, list[str]] = defaultdict(list)  # id(event) -> other files
         for rule in self.rules:
             ids = _event_ids(rule)
             if ids is None:
@@ -49,24 +54,35 @@ class Engine:
 
     def feed(self, event: Event) -> bool:
         """Offer one event to every relevant rule. Returns True if any rule used it."""
-        used = False
-        for rule in (*self._by_event_id.get(event.event_id, ()), *self._any_event):
-            for step, selector in enumerate(rule.logic.selectors):
-                reasons = selector.test(event)
-                if reasons is None:
-                    continue
-                used = True
-                if isinstance(rule.logic, SingleLogic):
-                    self.detections.append(Detection(rule=rule, events=[event], reasons=reasons))
-                else:
-                    self._candidates[(rule.id, step)].append(event)
-        if not used:
+        matches = [
+            (rule, step, reasons)
+            for rule in (*self._by_event_id.get(event.event_id, ()), *self._any_event)
+            for step, selector in enumerate(rule.logic.selectors)
+            if (reasons := selector.test(event)) is not None
+        ]
+        if not matches or self._is_copy(event):
             event.raw = None
-        return used
+            return False
+        for rule, step, reasons in matches:
+            if isinstance(rule.logic, SingleLogic):
+                self.detections.append(Detection(rule=rule, events=[event], reasons=reasons))
+            else:
+                self._candidates[(rule.id, step)].append(event)
+        return True
+
+    def _is_copy(self, event: Event) -> bool:
+        key = event_identity(event)
+        if key is None:
+            return False
+        original = self._first_copy.setdefault(key, event)
+        if original is event:
+            return False
+        if event.source_file != original.source_file:
+            self._copies[id(original)].append(event.source_file)
+        return True
 
     def finish(self) -> list[Detection]:
         """Evaluate threshold and sequence rules; return all detections, oldest first."""
-        kept: set[int] = {id(e) for d in self.detections for e in d.events}
         for rule in self.rules:
             logic = rule.logic
             if isinstance(logic, ThresholdLogic):
@@ -78,8 +94,15 @@ class Engine:
             else:
                 continue
             self.detections.extend(found)
-            kept.update(id(e) for d in found for e in d.events)
-        # Candidates that never became part of a detection do not need their raw record.
+        self.detections = merge(suppress(self.detections))
+        for detection in self.detections:
+            detection.details = describe(detection)
+            detection.also_seen_in = sorted(
+                {f for e in detection.events for f in self._copies.get(id(e), ())}
+            )
+        # Events no longer in any detection (never formed a burst, or suppressed)
+        # do not need their raw record any more.
+        kept = {id(e) for d in self.detections for e in d.events}
         for events in self._candidates.values():
             for event in events:
                 if id(event) not in kept:

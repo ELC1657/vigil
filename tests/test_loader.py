@@ -212,3 +212,49 @@ def test_valid_sequence_rule():
 def test_invalid_sequence_rules(changes, message):
     with pytest.raises(RuleError, match=message):
         parse_rule(with_changes(SEQUENCE, **changes))
+
+
+def test_details_and_suppresses_are_parsed():
+    rule = parse_rule(
+        {
+            **VALID,
+            "details": "{target_user|TargetUserName} via {logon_process}",
+            "suppresses": "other",
+        }
+    )
+    assert rule.details == "{target_user|TargetUserName} via {logon_process}"
+    assert rule.suppresses == ("other",)
+
+
+@pytest.mark.parametrize(
+    ("details", "message"),
+    [
+        ("{bad field}", "bad placeholder"),
+        ("{then.TargetSid}", "only work in sequence rules"),
+        ("{TargetSid", "unbalanced"),
+    ],
+)
+def test_invalid_details(details, message):
+    with pytest.raises(RuleError, match=message):
+        parse_rule({**VALID, "details": details})
+
+
+def test_sequence_details_may_use_first_and_then():
+    rule = parse_rule({**SEQUENCE, "details": "{first.TargetUserName} -> {then.TargetUserName}"})
+    assert rule.details is not None
+
+
+def test_rule_cannot_suppress_itself():
+    with pytest.raises(RuleError, match="cannot suppress itself"):
+        parse_rule({**VALID, "suppresses": ["example-rule"]})
+
+
+def test_suppressing_an_unknown_rule_is_an_error(tmp_path: Path):
+    (tmp_path / "a.yml").write_text(
+        "id: a\ntitle: t\ndescription: d\nseverity: low\n"
+        "attack: [{technique: T1000, name: n, tactic: execution}]\n"
+        "logic: {match: {event_id: 1}}\nsuppresses: [no-such-rule]\n"
+    )
+    rules, errors = load_rules([tmp_path])
+    assert len(rules) == 1
+    assert "suppresses unknown rule 'no-such-rule'" in str(errors[0])

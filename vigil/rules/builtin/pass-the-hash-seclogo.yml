@@ -11,7 +11,8 @@ severity: medium
 attack:
   - technique: T1550.002
     name: "Use Alternate Authentication Material: Pass the Hash"
-    tactic: [defense-evasion, lateral-movement]
+    tactic: [lateral-movement, defense-evasion]   # first = primary, used by incidents
+details: '{subject_user} -> network as {TargetOutboundUserName|"(not logged)"}'
 logic:
   type: single
   match:

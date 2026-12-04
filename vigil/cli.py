@@ -4,21 +4,26 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import timedelta
 from pathlib import Path
 from typing import Annotated, Any
 
 import typer
 from rich.console import Console
 from rich.logging import RichHandler
+from rich.markup import escape
 from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn, TimeElapsedColumn
 from rich.table import Table
 
 from vigil import __version__
-from vigil.models import Detection, Severity
+from vigil.incidents import ESCALATE_AT
+from vigil.models import Detection, Incident, Severity
 from vigil.parsing import FileStats, find_evtx_files
 from vigil.parsing.notable import NOTABLE_EVENTS
-from vigil.rules import BUILTIN_DIR, Rule, load_rules
+from vigil.rules import BUILTIN_DIR, Rule, RuleError, load_rules
+from vigil.rules.loader import parse_window
 from vigil.scan import ScanResult, run_scan
+from vigil.text import short
 
 app = typer.Typer(
     help="Vigil: hunt for attacker activity in offline Windows .evtx logs.",
@@ -34,6 +39,9 @@ SEVERITY_STYLE = {
     Severity.HIGH: "bold red",
     Severity.CRITICAL: "bold white on red",
 }
+
+DETAILS_WIDTH = 70  # characters of evidence shown per row; --json has the full text
+STORY_WIDTH = 80
 
 RulesOption = Annotated[
     list[Path] | None,
@@ -75,11 +83,22 @@ def scan(
         typer.Option("--json", help="Write summary and detections as JSON to this file."),
     ] = None,
     top: Annotated[int, typer.Option(help="Rows to show in the top-N tables.")] = 10,
+    incident_window: Annotated[
+        str,
+        typer.Option(
+            "--incident-window",
+            help="Max gap between related detections in one incident, e.g. 30m, 1h, 1d.",
+        ),
+    ] = "1h",
+    timelines: Annotated[
+        bool, typer.Option("--timelines", help="Print a timeline for each incident.")
+    ] = False,
 ) -> None:
     """Parse logs, run the detection rules and print what was found."""
     try:
         floor = Severity.parse(min_severity)
-    except ValueError as exc:
+        window = parse_window(incident_window)
+    except (ValueError, RuleError) as exc:
         err_console.print(f"[red]{exc}[/]")
         raise typer.Exit(2) from None
     loaded = _load_rules_or_exit(rules, no_builtin)
@@ -108,14 +127,20 @@ def scan(
         def on_file(file: FileStats, done: int, _total: int) -> None:
             progress.update(task, completed=done, description=file.path.name)
 
-        result = run_scan(path, loaded, progress=on_file)
+        result = run_scan(path, loaded, progress=on_file, incident_window=window)
 
     shown = result.at_least(floor)
+    incidents = result.incidents_at_least(floor)
     _print_summary(result, top)
     _print_detections(shown, len(loaded), floor)
+    _print_incidents(incidents, floor, incident_window)
+    if timelines:
+        for incident in incidents:
+            _print_timeline(incident)
 
     if json_out is not None:
-        json_out.write_text(json.dumps(_result_dict(result, shown, top), indent=2))
+        payload = _result_dict(result, shown, incidents, top)
+        json_out.write_text(json.dumps(payload, indent=2))
         err_console.print(f"[green]wrote[/] {json_out}")
 
 
@@ -232,6 +257,7 @@ def _print_detections(detections: list[Detection], rule_count: int, floor: Sever
     table.add_column("Host")
     table.add_column("Accounts")
     table.add_column("Events", justify="right")
+    table.add_column("Details", overflow="fold")
     for d in detections:
         table.add_row(
             d.first_seen.strftime("%Y-%m-%d %H:%M:%S"),
@@ -241,8 +267,105 @@ def _print_detections(detections: list[Detection], rule_count: int, floor: Sever
             ", ".join(d.hosts),
             _short_list(d.users),
             str(len(d.events)),
+            escape(short(d.details, DETAILS_WIDTH)),
         )
     console.print(table)
+
+
+def _print_incidents(incidents: list[Incident], floor: Severity, window: str) -> None:
+    """Incidents of two or more detections. A lone detection is already in the table above."""
+    grouped = [i for i in incidents if len(i.detections) > 1]
+    floor_note = "" if floor is Severity.LOW else f" at {floor.label} or above"
+    if not grouped:
+        console.print(f"[green]No incidents{floor_note}[/] (no related detections within {window})")
+        return
+    single = len(incidents) - len(grouped)
+    table = Table(
+        title=(
+            f"{len(grouped)} incidents{floor_note} (detections linked within {window}; "
+            f"{single} standalone detections not repeated)"
+        ),
+        title_justify="left",
+    )
+    table.add_column("ID", style="cyan", no_wrap=True)
+    table.add_column("Severity")
+    table.add_column("First seen (UTC)", no_wrap=True)
+    table.add_column("Span", justify="right", no_wrap=True)
+    table.add_column("Hosts")
+    table.add_column("Accounts")
+    table.add_column("Tactics", justify="right")
+    table.add_column("Story", ratio=1, min_width=24)
+    for incident in grouped:
+        severity = _severity(incident.severity)
+        if len(incident.tactics) >= ESCALATE_AT and incident.severity > max(
+            d.severity for d in incident.detections
+        ):
+            severity += " ↑"
+        table.add_row(
+            incident.id,
+            severity,
+            incident.first_seen.strftime("%Y-%m-%d %H:%M:%S"),
+            _duration(incident.last_seen - incident.first_seen),
+            _short_list(sorted({h.split(".")[0] for h in incident.hosts}, key=str.lower)),
+            _short_list(incident.users),
+            str(len(incident.tactics)),
+            escape(short(_story(incident), STORY_WIDTH)),
+        )
+    console.print(table)
+    console.print("[dim]↑ raised one level: the incident spans 3 or more ATT&CK tactics[/]")
+
+
+def _story(incident: Incident) -> str:
+    """Rule IDs in time order, runs collapsed: 'password-spraying -> ... -> event-log-cleared'."""
+    runs: list[list[Any]] = []  # [rule id, how many in a row]
+    for detection in incident.detections:
+        if runs and runs[-1][0] == detection.rule.id:
+            runs[-1][1] += 1
+        else:
+            runs.append([detection.rule.id, 1])
+    return " -> ".join(rule if n == 1 else f"{rule} (x{n})" for rule, n in runs)
+
+
+def _print_timeline(incident: Incident) -> None:
+    if len(incident.detections) < 2:
+        return
+    table = Table(
+        title=f"{incident.id} timeline: {incident.severity_reason}",
+        title_justify="left",
+        caption=f"linked by: {', '.join(incident.links)}",
+        caption_justify="left",
+    )
+    table.add_column("Time (UTC)", no_wrap=True)
+    table.add_column("Severity")
+    table.add_column("Rule", style="cyan", no_wrap=True)
+    table.add_column("Tactic", no_wrap=True)
+    table.add_column("Host")
+    table.add_column("Accounts")
+    table.add_column("Events", justify="right")
+    table.add_column("Details", overflow="fold")
+    for d in incident.detections:
+        table.add_row(
+            d.first_seen.strftime("%Y-%m-%d %H:%M:%S"),
+            _severity(d.severity),
+            d.rule.id,
+            d.rule.primary_tactic,
+            ", ".join(d.hosts),
+            _short_list(d.users),
+            str(len(d.events)),
+            escape(short(d.details, DETAILS_WIDTH)),
+        )
+    console.print(table)
+
+
+def _duration(span: timedelta) -> str:
+    seconds = int(span.total_seconds())
+    if seconds < 60:
+        return f"{seconds}s"
+    if seconds < 3600:
+        return f"{seconds // 60}m"
+    if seconds < 86400:
+        return f"{seconds // 3600}h{seconds % 3600 // 60:02d}m"
+    return f"{seconds // 86400}d{seconds % 86400 // 3600:02d}h"
 
 
 def _short_list(items: list[str], limit: int = 3) -> str:
@@ -260,8 +383,15 @@ def _counter_table(title: str, label: str, rows: list[tuple[str, int]]) -> Table
     return table
 
 
-def _result_dict(result: ScanResult, detections: list[Detection], top: int) -> dict[str, Any]:
+def _result_dict(
+    result: ScanResult, detections: list[Detection], incidents: list[Incident], top: int
+) -> dict[str, Any]:
     stats = result.stats
+    ids = detection_ids(result.detections)
+    # Detections below the severity floor are still listed when a shown incident
+    # refers to them, so every detection ID in "incidents" resolves.
+    wanted = {id(d) for d in detections} | {id(d) for i in incidents for d in i.detections}
+    listed = [d for d in result.detections if id(d) in wanted]
     return {
         "parse": {
             "files_parsed": stats.files_ok,
@@ -271,12 +401,50 @@ def _result_dict(result: ScanResult, detections: list[Detection], top: int) -> d
         },
         "summary": result.summary.to_dict(top),
         "rules": len(result.rules),
-        "detections": [detection_dict(d) for d in detections],
+        "detections": [detection_dict(d, ids[id(d)]) for d in listed],
+        "incidents": [incident_dict(i, ids) for i in incidents],
     }
 
 
-def detection_dict(d: Detection) -> dict[str, Any]:
+def detection_ids(detections: list[Detection]) -> dict[int, str]:
+    """Stable IDs (DET-001, ...) in scan order, so incidents can point at detections."""
+    return {id(d): f"DET-{n:03d}" for n, d in enumerate(detections, start=1)}
+
+
+def incident_dict(incident: Incident, ids: dict[int, str]) -> dict[str, Any]:
     return {
+        "id": incident.id,
+        "severity": incident.severity.label,
+        "severity_reason": incident.severity_reason,
+        "first_seen": incident.first_seen.isoformat(),
+        "last_seen": incident.last_seen.isoformat(),
+        "hosts": incident.hosts,
+        "users": incident.users,
+        "tactics": incident.tactics,
+        "techniques": [t.id for t in incident.techniques],
+        "links": incident.links,
+        "event_count": incident.event_count,
+        "detections": [ids[id(d)] for d in incident.detections],
+        "timeline": [
+            {
+                "time": d.first_seen.isoformat(),
+                "detection": ids[id(d)],
+                "rule_id": d.rule.id,
+                "severity": d.severity.label,
+                "tactic": d.rule.primary_tactic,
+                "hosts": d.hosts,
+                "users": d.users,
+                "events": len(d.events),
+                "details": d.details,
+            }
+            for d in incident.detections
+        ],
+    }
+
+
+def detection_dict(d: Detection, detection_id: str | None = None) -> dict[str, Any]:
+    return {
+        "id": detection_id,
         "rule_id": d.rule.id,
         "title": d.rule.title,
         "severity": d.severity.label,
@@ -288,7 +456,9 @@ def detection_dict(d: Detection) -> dict[str, Any]:
         "hosts": d.hosts,
         "users": d.users,
         "group": d.group,
+        "details": d.details,
         "reasons": d.reasons,
+        "also_seen_in": d.also_seen_in,
         "events": [
             {
                 "timestamp": e.timestamp.isoformat(),

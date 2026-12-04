@@ -12,6 +12,7 @@ attack:
   - technique: T1059.001
     name: "Command and Scripting Interpreter: PowerShell"
     tactic: execution
+details: '{ScriptBlockText}'
 logic:
   type: single
   match:

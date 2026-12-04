@@ -12,6 +12,7 @@ attack:
   - technique: T1070.001
     name: "Indicator Removal: Clear Windows Event Logs"
     tactic: defense-evasion
+details: '{Channel|channel} log cleared by {subject_domain}\{subject_user}'
 logic:
   type: single
   match:

@@ -143,6 +143,8 @@ class Detection:
     events: list[Event]
     reasons: list[str] = field(default_factory=list)  # human-readable "why it matched"
     group: dict[str, str] = field(default_factory=dict)  # threshold group key, e.g. source_ip
+    details: str = ""  # key evidence in one line, from the rule's details template
+    also_seen_in: list[str] = field(default_factory=list)  # other files with the same events
 
     @property
     def severity(self) -> Severity:
@@ -167,3 +169,48 @@ class Detection:
             for user in event.users:
                 seen.setdefault(user.lower(), user)
         return sorted(seen.values(), key=str.lower)
+
+
+@dataclass(slots=True, eq=False)
+class Incident:
+    """Related detections, grouped because they share a host, account, IP or logon
+    session close together in time. See vigil/incidents/ for how they are built."""
+
+    id: str
+    detections: list[Detection]
+    severity: Severity
+    severity_reason: str
+    tactics: list[str]  # primary tactics, in the order they first appear
+    links: list[str]  # why the detections were grouped, e.g. "host DC1 (3 links)"
+
+    @property
+    def first_seen(self) -> datetime:
+        return min(d.first_seen for d in self.detections)
+
+    @property
+    def last_seen(self) -> datetime:
+        return max(d.last_seen for d in self.detections)
+
+    @property
+    def hosts(self) -> list[str]:
+        return sorted({h for d in self.detections for h in d.hosts}, key=str.lower)
+
+    @property
+    def users(self) -> list[str]:
+        seen: dict[str, str] = {}
+        for detection in self.detections:
+            for user in detection.users:
+                seen.setdefault(user.lower(), user)
+        return sorted(seen.values(), key=str.lower)
+
+    @property
+    def techniques(self) -> list[Technique]:
+        seen: dict[str, Technique] = {}
+        for detection in self.detections:
+            for technique in detection.rule.techniques:
+                seen.setdefault(technique.id, technique)
+        return list(seen.values())
+
+    @property
+    def event_count(self) -> int:
+        return sum(len(d.events) for d in self.detections)

@@ -12,6 +12,7 @@ attack:
   - technique: T1003.001
     name: "OS Credential Dumping: LSASS Memory"
     tactic: credential-access
+details: '{SourceImage} (access {GrantedAccess})'
 logic:
   type: single
   match:

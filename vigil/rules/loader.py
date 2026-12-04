@@ -20,29 +20,29 @@ from typing import Any
 
 import yaml
 
+from vigil.engine.details import check_template
 from vigil.engine.matcher import Block, Condition, Op, Selector
 from vigil.models import Severity, Technique
 from vigil.rules.schema import Logic, Rule, SequenceLogic, SingleLogic, ThresholdLogic
 
 BUILTIN_DIR = Path(__file__).parent / "builtin"
 
-TACTICS = frozenset(
-    {
-        "reconnaissance",
-        "resource-development",
-        "initial-access",
-        "execution",
-        "persistence",
-        "privilege-escalation",
-        "defense-evasion",
-        "credential-access",
-        "discovery",
-        "lateral-movement",
-        "collection",
-        "command-and-control",
-        "exfiltration",
-        "impact",
-    }
+# ATT&CK enterprise tactics, in kill-chain order (used for display order too).
+TACTICS = (
+    "reconnaissance",
+    "resource-development",
+    "initial-access",
+    "execution",
+    "persistence",
+    "privilege-escalation",
+    "defense-evasion",
+    "credential-access",
+    "discovery",
+    "lateral-movement",
+    "collection",
+    "command-and-control",
+    "exfiltration",
+    "impact",
 )
 
 _RULE_KEYS = {
@@ -54,6 +54,8 @@ _RULE_KEYS = {
     "logic",
     "false_positives",
     "references",
+    "details",
+    "suppresses",
 }
 _REQUIRED = ("id", "title", "description", "severity", "attack", "logic")
 _SINGLE_KEYS = {"type", "match", "exclude"}
@@ -95,6 +97,11 @@ def load_rules(paths: Iterable[Path]) -> tuple[list[Rule], list[RuleError]]:
             continue
         seen[rule.id] = file
         rules.append(rule)
+    for rule in rules:
+        # Checked across the whole set: a typo would silently suppress nothing.
+        for target in rule.suppresses:
+            if target not in seen:
+                errors.append(RuleError(f"{rule.path}: suppresses unknown rule {target!r}"))
     return rules, errors
 
 
@@ -125,15 +132,29 @@ def parse_rule(data: Any, path: Path | None = None) -> Rule:
     except ValueError as exc:
         raise RuleError(str(exc)) from None
 
+    logic = _logic(data["logic"])
+    details = None
+    if "details" in data:
+        details = _string(data["details"], "details")
+        try:
+            check_template(details, sequence=isinstance(logic, SequenceLogic))
+        except ValueError as exc:
+            raise RuleError(str(exc)) from None
+    suppresses = _string_list(data.get("suppresses", []), "suppresses", allow_scalar=True)
+    if rule_id in suppresses:
+        raise RuleError("a rule cannot suppress itself")
+
     return Rule(
         id=rule_id,
         title=_string(data["title"], "title"),
         description=" ".join(_string(data["description"], "description").split()),
         severity=severity,
         techniques=_techniques(data["attack"]),
-        logic=_logic(data["logic"]),
+        logic=logic,
         false_positives=_string_list(data.get("false_positives", []), "false_positives"),
         references=_string_list(data.get("references", []), "references"),
+        details=details,
+        suppresses=suppresses,
         path=path,
     )
 

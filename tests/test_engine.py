@@ -53,12 +53,12 @@ def test_single_rule_fires_per_event_with_reasons():
     hits = run(
         r,
         [
-            make_event(4624, LogonType=9),
-            make_event(4624, LogonType=3),
-            make_event(4624, LogonType=9),
+            make_event(4624, LogonType=9, TargetUserName="alice"),
+            make_event(4624, LogonType=3, TargetUserName="alice"),
+            make_event(4624, LogonType=9, TargetUserName="bob"),
         ],
     )
-    assert len(hits) == 2
+    assert len(hits) == 2  # different accounts, so not merged
     assert hits[0].reasons == ["event_id = 4624", "logon_type = 9"]
 
 
@@ -157,7 +157,7 @@ def test_rules_are_only_offered_matching_event_ids(monkeypatch: pytest.MonkeyPat
 
 def test_detections_are_sorted_by_time():
     r = rule({"match": {"event_id": "4624"}})
-    hits = run(r, [make_event(4624, seconds=50), make_event(4624, seconds=5)])
+    hits = run(r, [make_event(4624, seconds=500), make_event(4624, seconds=5)])
     assert hits[0].first_seen < hits[1].first_seen
 
 
@@ -240,3 +240,144 @@ def test_sequence_raw_dropped_for_unpaired_candidates():
     run(sequence_rule(), [lonely, first, then])
     assert lonely.raw is None
     assert first.raw is not None and then.raw is not None
+
+
+# --------------------------------------------------------------------------- post-processing
+
+
+def lsass(source: str, seconds: float, host: str = "WS01", access: str = "0x1fffff"):
+    return make_event(
+        10,
+        "Microsoft-Windows-Sysmon/Operational",
+        seconds=seconds,
+        computer=host,
+        SourceImage=source,
+        TargetImage=r"C:\Windows\system32\lsass.exe",
+        GrantedAccess=access,
+    )
+
+
+def access_rule(rule_id: str = "access", severity: str = "high", match=None, **extra):
+    """An LSASS-access rule for post-processing tests; extra keys go to the rule."""
+    return parse_rule(
+        {
+            "id": rule_id,
+            "title": "t",
+            "description": "d",
+            "severity": severity,
+            "attack": ATTACK,
+            "logic": {"match": {"event_id": "10", **(match or {})}},
+            **extra,
+        }
+    )
+
+
+DUMPER = r"C:\Users\bob\rundll32.exe"
+
+
+def test_identical_detections_within_a_minute_are_merged():
+    hits = run(access_rule(), [lsass(DUMPER, 0), lsass(DUMPER, 0.5), lsass(DUMPER, 40)])
+    assert len(hits) == 1
+    assert len(hits[0].events) == 3
+    assert hits[0].reasons[-1].startswith("3 matching events merged")
+
+
+def test_merge_chains_but_not_across_a_gap():
+    events = [lsass(DUMPER, 0), lsass(DUMPER, 50), lsass(DUMPER, 100), lsass(DUMPER, 300)]
+    hits = run(access_rule(), events)
+    assert [len(h.events) for h in hits] == [3, 1]  # each within 60s of the previous
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        lsass(r"C:\Tools\procdump.exe", 1),  # different process
+        lsass(DUMPER, 1, host="WS02"),  # different host
+    ],
+)
+def test_different_process_or_host_is_not_merged(other):
+    assert len(run(access_rule(), [lsass(DUMPER, 0), other])) == 2
+
+
+def test_same_event_in_two_files_is_counted_once():
+    first = make_event(4624, LogonType=9, record_id=77, TargetUserName="alice")
+    copy = make_event(4624, LogonType=9, record_id=77, TargetUserName="alice")
+    copy.source_file = "other_export.evtx"
+    hits = run(rule({"match": {"event_id": "4624"}}), [first, copy])
+    assert len(hits) == 1
+    assert hits[0].events == [first]
+    assert hits[0].also_seen_in == ["other_export.evtx"]
+
+
+def test_suppressed_rule_dropped_only_for_shared_events():
+    low = access_rule(rule_id="any-access", severity="low")
+    high = access_rule(
+        rule_id="dumper-access",
+        match={"SourceImage|endswith": "rundll32.exe"},
+        suppresses=["any-access"],
+    )
+    hits = run([low, high], [lsass(DUMPER, 0), lsass(r"C:\Tools\other.exe", 500)])
+    assert sorted(h.rule.id for h in hits) == ["any-access", "dumper-access"]
+    # the low detection that is left is the one the high rule did not cover
+    low_hit = next(h for h in hits if h.rule.id == "any-access")
+    assert low_hit.events[0].fields["SourceImage"].endswith("other.exe")
+
+
+def test_details_template_is_rendered():
+    r = access_rule(details="{SourceImage} (access {GrantedAccess})")
+    hits = run(r, [lsass(DUMPER, 0)])
+    assert hits[0].details == DUMPER + " (access 0x1fffff)"
+
+
+def test_details_list_differing_values_of_merged_events():
+    r = access_rule(details="{GrantedAccess}")
+    hits = run(r, [lsass(DUMPER, 0, access="0x1010"), lsass(DUMPER, 1, access="0x1410")])
+    assert hits[0].details == "0x1010; 0x1410"
+
+
+def test_threshold_details_summary():
+    hits = run(spray_rule(3), [fail("a", 0), fail("b", 1), fail("c", 2)])
+    assert hits[0].details == "source_ip=10.0.0.66: 3 target_user (a, b, c)"
+
+
+def test_details_literal_fallback_and_windows_empty_marker():
+    r = parse_rule(
+        {
+            "id": "pth",
+            "title": "t",
+            "description": "d",
+            "severity": "medium",
+            "attack": ATTACK,
+            "logic": {"match": {"event_id": "4624"}},
+            "details": '{TargetUserName} as {TargetOutboundUserName|"(not logged)"}',
+        }
+    )
+    old, new = (
+        make_event(4624, TargetUserName="alice", TargetOutboundUserName="-"),
+        make_event(4624, seconds=500, TargetUserName="bob", TargetOutboundUserName="evil"),
+    )
+    hits = run(r, [old, new])
+    assert [h.details for h in hits] == ["alice as (not logged)", "bob as evil"]
+
+
+def test_sequence_details_join_follow_ups():
+    r = parse_rule(
+        {
+            "id": "seq",
+            "title": "t",
+            "description": "d",
+            "severity": "high",
+            "attack": ATTACK,
+            "logic": {
+                "type": "sequence",
+                "first": {"match": {"event_id": "4720"}},
+                "then": {"match": {"event_id": "4732"}},
+                "join": {"TargetSid": "MemberSid"},
+                "window": "1h",
+            },
+            "details": "{first.TargetUserName} -> {then.TargetUserName}",
+        }
+    )
+    events = [created(SID, 0), added(SID, 10, "Administrators"), added(SID, 20, "Backup Operators")]
+    hits = run(r, events)
+    assert hits[0].details == "bob -> Administrators, Backup Operators"

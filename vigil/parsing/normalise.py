@@ -57,9 +57,14 @@ def normalise(record: dict[str, Any], source_file: str = "", keep_raw: bool = Fa
     if subject_user is None:
         # Sysmon has no Subject* fields, just User = "DOMAIN\\user" (SourceUser on event 10).
         subject_user, subject_domain = split_account(fields.get("User") or fields.get("SourceUser"))
-    target_user, target_domain = _account(fields, "TargetUserName", "TargetDomainName")
-    if target_user is None:
-        target_user, target_domain = split_account(fields.get("TargetUser"))
+    if fields.get("MemberSid") is not None or fields.get("MemberName") is not None:
+        # Group membership changes (4728, 4732, 4756, ...): TargetUserName is the
+        # *group*; the account the change is about is the member.
+        target_user, target_domain = _member(fields), None
+    else:
+        target_user, target_domain = _account(fields, "TargetUserName", "TargetDomainName")
+        if target_user is None:
+            target_user, target_domain = split_account(fields.get("TargetUser"))
 
     mapped = {name: _first(fields, keys) for name, keys in _FIELD_MAP.items()}
 
@@ -216,6 +221,39 @@ def _account(
         return None, domain
     split_user, split_domain = split_account(user)
     return split_user, domain or split_domain
+
+
+# Accounts whose SID alone tells you who they are. Local groups often log
+# MemberName as "-", so this is the only way to name e.g. Guest being made admin.
+_WELL_KNOWN_SIDS = {
+    "S-1-5-18": "SYSTEM",
+    "S-1-5-19": "LOCAL SERVICE",
+    "S-1-5-20": "NETWORK SERVICE",
+}
+_WELL_KNOWN_RIDS = {"500": "Administrator", "501": "Guest", "502": "krbtgt"}
+
+
+def _member(fields: dict[str, str]) -> str | None:
+    """Name of the member in a group change: CN from MemberName, else a well-known SID."""
+    name = _clean(fields.get("MemberName"))
+    if name is not None:
+        if name.upper().startswith("CN="):
+            # "CN=bob smith,OU=Staff,DC=corp,DC=local" -> "bob smith" (\, is an escaped comma)
+            return name[3:].replace("\\,", "\x00").split(",")[0].replace("\x00", ",")
+        return split_account(name)[0]
+    return sid_name(fields.get("MemberSid"))
+
+
+def sid_name(sid: str | None) -> str | None:
+    """Readable name for a well-known SID, or None."""
+    sid = _clean(sid)
+    if sid is None:
+        return None
+    if sid in _WELL_KNOWN_SIDS:
+        return _WELL_KNOWN_SIDS[sid]
+    if sid.startswith("S-1-5-21-"):
+        return _WELL_KNOWN_RIDS.get(sid.rsplit("-", 1)[-1])
+    return None
 
 
 def split_account(value: str | None) -> tuple[str | None, str | None]:

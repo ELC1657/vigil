@@ -128,8 +128,10 @@ scheduled-task-created:
 
 service-installed:
   expected:
-    LM_Remote_Service02_7045.evtx: Three services installed remotely (spoolfool, spoolsv, remotesvc).
-    System_7045_namedpipe_privesc.evtx: Service WinPwnage installed for named-pipe privilege escalation.
+    LM_Remote_Service02_7045.evtx: >
+      Service remotesvc (calc.exe) installed remotely. The other two services in
+      this file run cmd.exe and are reported by service-installed-suspicious-command
+      instead, which suppresses this rule for the same event.
   known_misses:
     LM_Remote_Service01_5145_svcctl.evtx: &no_7045 >
       Remote service management is only visible as share/pipe access (5145) or
@@ -142,6 +144,11 @@ service-installed:
       The service HxUpdateServiceInfo is created by writing its registry keys
       directly (Sysmon 13 on ...\services\HxUpdateServiceInfo\ImagePath); no
       7045/4697 in the file.
+  checked:
+    System_7045_namedpipe_privesc.evtx: >
+      Service WinPwnage runs "%COMSPEC% /c ... \\.\pipe\..."; it is reported once,
+      as high, by service-installed-suspicious-command, which suppresses this
+      low-severity rule for the same event.
 
 service-installed-suspicious-command:
   expected:

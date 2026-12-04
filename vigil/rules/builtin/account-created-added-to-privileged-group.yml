@@ -15,6 +15,7 @@ attack:
   - technique: T1098
     name: Account Manipulation
     tactic: [persistence, privilege-escalation]
+details: '{first.TargetUserName} created by {first.subject_user}, added to {then.TargetUserName}'
 logic:
   type: sequence
   first:

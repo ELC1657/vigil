@@ -10,6 +10,7 @@ attack:
   - technique: T1547.001
     name: "Boot or Logon Autostart Execution: Registry Run Keys / Startup Folder"
     tactic: [persistence, privilege-escalation]
+details: '{TargetObject} = {Details}'
 logic:
   type: single
   match:

@@ -33,7 +33,7 @@ files that record the technique without the rule firing, with the reason.
 | [`privileged-group-member-added`](#privileged-group-member-added) | T1098 | medium | 1 | 1/1 | 0 | 1 |
 | [`run-key-persistence`](#run-key-persistence) | T1547.001 | medium | 6 | 6/6 | 0 | 3 |
 | [`scheduled-task-created`](#scheduled-task-created) | T1053.005 | low | 3 | 3/3 | 0 | 4 |
-| [`service-installed`](#service-installed) | T1543.003 | low | 2 | 2/2 | 0 | 6 |
+| [`service-installed`](#service-installed) | T1543.003 | low | 1 | 1/1 | 0 | 6 |
 | [`service-installed-suspicious-command`](#service-installed-suspicious-command) | T1543.003, T1569.002 | high | 2 | 2/2 | 0 | 0 |
 | [`suspicious-powershell-scriptblock`](#suspicious-powershell-scriptblock) | T1059.001 | medium | 3 | 3/3 | 0 | 4 |
 
@@ -81,7 +81,7 @@ Does not fire on any sample.
 
 | Sample file | Detections | Verdict |
 |---|---:|---|
-| `CA_DCSync_4662.evtx` | 3 | expected: Administrator requests DS-Replication-Get-Changes and Get-Changes-All on the domain object (Mimikatz lsadump::dcsync). |
+| `CA_DCSync_4662.evtx` | 1 | expected: Administrator requests DS-Replication-Get-Changes and Get-Changes-All on the domain object (Mimikatz lsadump::dcsync). |
 
 **Correctly silent**
 
@@ -154,9 +154,9 @@ Does not fire on any sample.
 | `DE_BYOV_Zam64_CA_Memdump_sysmon_7_10.evtx` | 1 | expected: PPL killed with a vulnerable driver, then LSASS dumped, 0x1fffff. |
 | `PanacheSysmon_vs_AtomicRedTeam01.evtx` | 1 | expected: Atomic Red Team credential dumping test, PowerShell 0x1010. |
 | `sysmon_10_11_lsass_memdump.evtx` | 2 | expected: procdump.exe and Task Manager dump, 0x1fffff. |
-| `sysmon_10_11_outlfank_dumpert_and_andrewspecial_memdump.evtx` | 8 | expected: Dumpert, AndrewSpecial and rundll32, 0x1fffff. |
+| `sysmon_10_11_outlfank_dumpert_and_andrewspecial_memdump.evtx` | 3 | expected: Dumpert, AndrewSpecial and rundll32, 0x1fffff. |
 | `sysmon_10_lsass_mimikatz_sekurlsa_logonpasswords.evtx` | 1 | expected: mimikatz.exe, 0x1010. |
-| `sysmon_2x10_lsass_with_different_pid_RtlCreateProcessReflection.evtx` | 3 | expected: procdump with process reflection, 0x1fffff. |
+| `sysmon_2x10_lsass_with_different_pid_RtlCreateProcessReflection.evtx` | 2 | expected: procdump with process reflection, 0x1fffff. |
 | `sysmon_3_10_Invoke-Mimikatz_hosted_Github.evtx` | 1 | expected: Invoke-Mimikatz in PowerShell, 0x143a. |
 | `tutto_malseclogon.evtx` | 1 | expected: MalSeclogon getting an LSASS handle through seclogon, 0x1410. |
 | `discovery_meterpreter_ps_cmd_process_listing_sysmon_10.evtx` | 1 | reviewed: False positive for credential theft: Meterpreter's "ps" opens every process, LSASS included, with 0x1410 (query + read) to list them. Malicious, but discovery. |
@@ -257,7 +257,7 @@ Does not fire on any sample.
 | `DE_timestomp_and_dll_sideloading_and_RunPersist.evtx` | 1 | expected: Run value 360v written by the sideloaded binary. |
 | `evasion_persis_hidden_run_keyvalue_sysmon_13.evtx` | 1 | expected: Run value with a hidden (null-prefixed) name. |
 | `lm_remote_registry_sysmon_1_13_3.evtx` | 1 | expected: Run value SUpdate written remotely through the Remote Registry service. |
-| `PanacheSysmon_vs_AtomicRedTeam01.evtx` | 3 | expected: Atomic Red Team Run, RunOnce and RunOnceEx tests. |
+| `PanacheSysmon_vs_AtomicRedTeam01.evtx` | 2 | expected: Atomic Red Team Run, RunOnce and RunOnceEx tests. |
 | `sideloading_injection_persistence_run_key.evtx` | 1 | expected: Run value Tendyron. |
 | `wmi_remote_registry_sysmon.evtx` | 1 | expected: Run value wmipers written remotely through WMI. |
 
@@ -304,8 +304,7 @@ Does not fire on any sample.
 
 | Sample file | Detections | Verdict |
 |---|---:|---|
-| `LM_Remote_Service02_7045.evtx` | 3 | expected: Three services installed remotely (spoolfool, spoolsv, remotesvc). |
-| `System_7045_namedpipe_privesc.evtx` | 1 | expected: Service WinPwnage installed for named-pipe privilege escalation. |
+| `LM_Remote_Service02_7045.evtx` | 1 | expected: Service remotesvc (calc.exe) installed remotely. The other two services in this file run cmd.exe and are reported by service-installed-suspicious-command instead, which suppresses this rule for the same event. |
 
 **Should fire but doesn't**
 
@@ -317,6 +316,12 @@ Does not fire on any sample.
 | `LM_sysmon_psexec_smb_meterpreter.evtx` | Remote service management is only visible as share/pipe access (5145) or Sysmon events; the file has no 7045 or 4697, which is what the rule reads. |
 | `sysmon_privesc_psexec_dwell.evtx` | Remote service management is only visible as share/pipe access (5145) or Sysmon events; the file has no 7045 or 4697, which is what the rule reads. |
 | `apt10_jjs_sideloading_prochollowing_persist_as_service_sysmon_1_7_8_13.evtx` | The service HxUpdateServiceInfo is created by writing its registry keys directly (Sysmon 13 on ...\services\HxUpdateServiceInfo\ImagePath); no 7045/4697 in the file. |
+
+**Correctly silent**
+
+| Sample file | Why |
+|---|---|
+| `System_7045_namedpipe_privesc.evtx` | Service WinPwnage runs "%COMSPEC% /c ... \\.\pipe\..."; it is reported once, as high, by service-installed-suspicious-command, which suppresses this low-severity rule for the same event. |
 
 ## service-installed-suspicious-command
 
@@ -340,7 +345,7 @@ Does not fire on any sample.
 | Sample file | Detections | Verdict |
 |---|---:|---|
 | `exec_emotet_ps_4104.evtx` | 1 | expected: Emotet downloader with '+' string splitting and backtick obfuscation. |
-| `phish_windows_credentials_powershell_scriptblockLog_4104.evtx` | 2 | expected: Gzip + Base64 loader, then a fake Windows credential prompt (PromptForCredential). |
+| `phish_windows_credentials_powershell_scriptblockLog_4104.evtx` | 1 | expected: Gzip + Base64 loader, then a fake Windows credential prompt (PromptForCredential). |
 | `Powershell_4104_MiniDumpWriteDump_Lsass.evtx` | 1 | expected: Script calling MiniDumpWriteDump on LSASS. |
 
 **Should fire but doesn't**

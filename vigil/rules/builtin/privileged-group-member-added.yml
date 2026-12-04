@@ -11,6 +11,7 @@ attack:
   - technique: T1098
     name: Account Manipulation
     tactic: [persistence, privilege-escalation]
+details: '{TargetUserName} <- {target_user|MemberSid}, by {subject_user}'
 logic:
   type: single
   match:

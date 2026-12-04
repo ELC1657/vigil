@@ -156,3 +156,32 @@ def test_split_account(value, expected):
 def test_unusable_records_raise(record):
     with pytest.raises(NormaliseError):
         normalise(record)
+
+
+@pytest.mark.parametrize(
+    ("member_name", "member_sid", "expected"),
+    [
+        ("CN=Bob Smith,OU=Staff,DC=corp,DC=local", "S-1-5-21-1-2-3-1110", "Bob Smith"),
+        ("CN=Smith\\, Bob,OU=Staff,DC=corp", "S-1-5-21-1-2-3-1111", "Smith, Bob"),  # escaped comma
+        ("-", "S-1-5-21-1-2-3-501", "Guest"),  # local groups log no name: well-known RID
+        ("-", "S-1-5-20", "NETWORK SERVICE"),
+        ("-", "S-1-5-21-1-2-3-1112", None),  # unknown SID: no name to give
+    ],
+)
+def test_group_change_target_is_the_member_not_the_group(member_name, member_sid, expected):
+    from tests.conftest import make_record
+
+    record = make_record(
+        4732,
+        MemberName=member_name,
+        MemberSid=member_sid,
+        TargetUserName="Administrators",
+        TargetDomainName="Builtin",
+        TargetSid="S-1-5-32-544",
+        SubjectUserName="admin",
+    )
+    e = normalise(record)
+    assert e.target_user == expected
+    assert e.target_domain is None
+    assert "Administrators" not in e.users
+    assert e.fields["TargetUserName"] == "Administrators"  # still there for rules

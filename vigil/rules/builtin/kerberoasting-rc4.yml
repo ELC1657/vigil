@@ -11,6 +11,7 @@ attack:
   - technique: T1558.003
     name: "Steal or Forge Kerberos Tickets: Kerberoasting"
     tactic: credential-access
+details: '{ServiceName} requested by {target_user} from {source_ip}'
 logic:
   type: single
   match:

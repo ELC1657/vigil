@@ -75,6 +75,8 @@ class Rule:
     logic: Logic
     false_positives: tuple[str, ...] = ()
     references: tuple[str, ...] = ()
+    details: str | None = None  # template for the key evidence, see engine/details.py
+    suppresses: tuple[str, ...] = ()  # rule IDs whose detections on the same events are dropped
     path: Path | None = field(default=None, compare=False)
 
     @property
@@ -84,6 +86,16 @@ class Rule:
         if isinstance(self.logic, SequenceLogic):
             return "sequence"
         return "single"
+
+    @property
+    def primary_tactic(self) -> str:
+        """The tactic this rule is mainly evidence of: the first one listed.
+
+        A technique can serve several tactics (a scheduled task is execution,
+        persistence and privilege escalation). Incidents count each detection once,
+        by its primary tactic, so a single detection cannot look like a multi-stage attack.
+        """
+        return self.techniques[0].tactics[0]
 
     @property
     def tactics(self) -> tuple[str, ...]:

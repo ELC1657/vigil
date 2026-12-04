@@ -13,6 +13,7 @@ attack:
   - technique: T1003.006
     name: "OS Credential Dumping: DCSync"
     tactic: credential-access
+details: 'replication rights requested by {subject_domain}\{subject_user}'
 logic:
   type: single
   match:

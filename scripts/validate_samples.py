@@ -68,7 +68,9 @@ def validate(samples: Path, expectations: dict[str, Any], rules: list[Rule]) -> 
     scan = run_scan(samples, rules)
     fired: dict[str, Counter[str]] = defaultdict(Counter)
     for detection in scan.detections:
-        for name in {Path(e.source_file).name for e in detection.events}:
+        # also_seen_in: the same events were found in other files too (one log, two exports)
+        files = {e.source_file for e in detection.events} | set(detection.also_seen_in)
+        for name in {Path(f).name for f in files}:
             fired[detection.rule.id][name] += 1
 
     unknown = sorted(set(expectations) - {r.id for r in rules})

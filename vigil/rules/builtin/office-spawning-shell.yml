@@ -15,6 +15,7 @@ attack:
   - technique: T1204.002
     name: "User Execution: Malicious File"
     tactic: execution
+details: '{parent_process} -> {process}'
 logic:
   type: single
   match:

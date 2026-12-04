@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -52,6 +53,7 @@ def samples_dir() -> Path:
 
 
 _BASE_TIME = datetime(2024, 3, 10, 9, 0, 0, tzinfo=UTC)
+_record_ids = itertools.count(1000)
 
 
 def make_record(
@@ -59,11 +61,18 @@ def make_record(
     channel: str = "Security",
     seconds: float = 0,
     computer: str = "DC01.corp.local",
-    record_id: int = 1,
+    record_id: int | None = None,
     provider: str = "Test-Provider",
     **event_data: Any,
 ) -> dict[str, Any]:
-    """Build an evtx-shaped record. ``seconds`` is an offset from a fixed base time."""
+    """Build an evtx-shaped record. ``seconds`` is an offset from a fixed base time.
+
+    Each record gets its own EventRecordID unless one is given, because the
+    engine treats two records with the same host, channel, ID and time as one
+    event found in two files.
+    """
+    if record_id is None:
+        record_id = next(_record_ids)
     ts = _BASE_TIME + timedelta(seconds=seconds)
     return {
         "Event": {
@@ -87,8 +96,11 @@ def make_event(
     channel: str = "Security",
     seconds: float = 0,
     provider: str = "Test-Provider",
+    computer: str = "DC01.corp.local",
     **event_data: Any,
 ) -> Event:
     """A normalised Event built through the real normaliser, so tests use real field mapping."""
-    record = make_record(event_id, channel, seconds, provider=provider, **event_data)
+    record = make_record(
+        event_id, channel, seconds, computer=computer, provider=provider, **event_data
+    )
     return normalise(record, source_file="test.evtx", keep_raw=True)

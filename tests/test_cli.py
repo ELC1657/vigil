@@ -5,9 +5,11 @@ import re
 from pathlib import Path
 
 import pytest
+from rich.console import Console
 from typer.testing import CliRunner
 
-from tests.conftest import FakeParser, as_item, load_fixture
+from tests.conftest import FakeParser, as_item, load_fixture, make_record
+from vigil import cli as cli_mod
 from vigil.cli import app
 from vigil.parsing import reader as reader_mod
 
@@ -160,3 +162,101 @@ def test_scan_prints_top_and_notable_event_tables(monkeypatch: pytest.MonkeyPatc
     positions = [lines.index(t) for t in titles]
     positions.append(next(i for i, line in enumerate(lines) if re.match(r"\d+ detections", line)))
     assert positions == sorted(positions)
+
+
+def test_details_column_truncates_but_json_keeps_full_text(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    long_path = (
+        "C:\\Users\\bob\\AppData\\Local\\Temp\\" + "very_long_folder_name\\" * 6 + "dump.exe"
+    )
+    record = {
+        "Event": {
+            "System": {
+                "Provider": {"#attributes": {"Name": "Microsoft-Windows-Sysmon"}},
+                "EventID": 10,
+                "TimeCreated": {"#attributes": {"SystemTime": "2024-03-10T09:00:00Z"}},
+                "EventRecordID": 900,
+                "Channel": "Microsoft-Windows-Sysmon/Operational",
+                "Computer": "WS01",
+            },
+            "EventData": {
+                "SourceImage": long_path,
+                "TargetImage": "C:\\Windows\\system32\\lsass.exe",
+                "GrantedAccess": "0x1fffff",
+            },
+        }
+    }
+    (tmp_path / "ws.evtx").write_bytes(b"")
+    monkeypatch.setattr(reader_mod, "_open", lambda _p: FakeParser([as_item(record, 1)]))
+    monkeypatch.setattr(cli_mod, "console", Console(width=250))  # room for the whole table
+    out = tmp_path / "out.json"
+    result = runner.invoke(app, ["scan", str(tmp_path), "--json", str(out)])
+    assert result.exit_code == 0, result.output
+    assert "Details" in result.output
+    assert "…\\very_long_folder_name\\dump.exe (access 0x1fffff)" in result.output
+    detection = json.loads(out.read_text())["detections"][0]
+    assert detection["details"] == f"{long_path} (access 0x1fffff)"
+
+
+def _spray_then_log_clear():
+    clear = make_record(
+        1102,
+        seconds=5 * 60,
+        record_id=999,
+        provider="Microsoft-Windows-Eventlog",
+        SubjectUserName="admin",
+        SubjectDomainName="CORP",
+    )
+    return [*_spray_records(), as_item(clear, 99)]
+
+
+def test_incidents_table_timeline_and_json(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    (tmp_path / "dc.evtx").write_bytes(b"")
+    monkeypatch.setattr(reader_mod, "_open", lambda _p: FakeParser(_spray_then_log_clear()))
+    monkeypatch.setattr(cli_mod, "console", Console(width=250))
+    out = tmp_path / "out.json"
+    result = runner.invoke(app, ["scan", str(tmp_path), "--timelines", "--json", str(out)])
+    assert result.exit_code == 0, result.output
+    assert "1 incidents (detections linked within 1h; 0 standalone" in result.output
+    assert "password-spraying -> event-log-cleared" in result.output
+    assert "INC-001 timeline: high (highest detection)" in result.output
+    assert "linked by: host DC01 (1 link)" in result.output
+
+    data = json.loads(out.read_text())
+    ids = [d["id"] for d in data["detections"]]
+    assert ids == ["DET-001", "DET-002"]
+    [incident] = data["incidents"]
+    assert incident["id"] == "INC-001"
+    assert incident["severity"] == "high"
+    assert incident["detections"] == ids
+    assert [step["rule_id"] for step in incident["timeline"]] == [
+        "password-spraying",
+        "event-log-cleared",
+    ]
+    assert incident["tactics"] == ["credential-access", "defense-evasion"]
+
+
+def test_incident_window_option(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    (tmp_path / "dc.evtx").write_bytes(b"")
+    monkeypatch.setattr(reader_mod, "_open", lambda _p: FakeParser(_spray_then_log_clear()))
+    result = runner.invoke(app, ["scan", str(tmp_path), "--incident-window", "2m"])
+    assert result.exit_code == 0, result.output
+    assert "No incidents (no related detections within 2m)" in result.output
+
+
+def test_min_severity_also_filters_incidents(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    (tmp_path / "dc.evtx").write_bytes(b"")
+    monkeypatch.setattr(reader_mod, "_open", lambda _p: FakeParser(_spray_then_log_clear()))
+    out = tmp_path / "out.json"
+    result = runner.invoke(app, ["scan", str(tmp_path), "-s", "high", "--json", str(out)])
+    assert result.exit_code == 0, result.output
+    data = json.loads(out.read_text())
+    assert "event-log-cleared" not in result.output.split("incidents")[0]
+    # the low log clear is kept in the JSON because the high incident refers to it
+    assert [d["rule_id"] for d in data["detections"]] == ["password-spraying", "event-log-cleared"]
+    assert data["incidents"][0]["detections"] == ["DET-001", "DET-002"]
+
+
+def test_bad_incident_window_exits_2(tmp_path: Path):
+    assert runner.invoke(app, ["scan", str(tmp_path), "--incident-window", "soon"]).exit_code == 2
