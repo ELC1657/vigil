@@ -1,0 +1,30 @@
+id: event-log-cleared
+title: Event log cleared
+description: >
+  The Security log (1102) or another event log such as System (104) was
+  cleared. Attackers clear logs to remove traces of what they did. On its own
+  this rule is low severity: in lab data and in real environments logs are
+  also cleared for maintenance or before a test. It matters most when it
+  follows other suspicious activity on the same host, which incident grouping
+  takes into account.
+severity: low
+attack:
+  - technique: T1070.001
+    name: "Indicator Removal: Clear Windows Event Logs"
+    tactic: defense-evasion
+logic:
+  type: single
+  match:
+    - channel: Security
+      event_id: 1102
+      provider: Microsoft-Windows-Eventlog
+    - channel: System
+      event_id: 104
+      provider: Microsoft-Windows-Eventlog
+false_positives:
+  - Administrators or scripts clearing logs during maintenance, imaging or troubleshooting.
+  - Lab and test environments, where logs are routinely cleared before recording. In EVTX-ATTACK-SAMPLES this rule fires on about two dozen files, almost all of them researchers clearing the log before recording a different attack.
+  - Log size or retention problems handled by clearing instead of archiving.
+references:
+  - https://attack.mitre.org/techniques/T1070/001/
+  - https://learn.microsoft.com/en-us/windows/security/threat-protection/auditing/event-1102

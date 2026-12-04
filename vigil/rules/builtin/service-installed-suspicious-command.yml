@@ -1,0 +1,46 @@
+id: service-installed-suspicious-command
+title: Service installed with a suspicious command line
+description: >
+  A new service was installed whose binary path runs a shell, a script host or
+  a LOLBin, uses a named pipe, or points into a user-writable folder. Real
+  services point to an installed executable; "cmd.exe /c ..." or
+  "%COMSPEC% ... \\.\pipe\..." is typical of remote execution tools and of
+  privilege-escalation techniques such as Meterpreter's getsystem.
+severity: high
+attack:
+  - technique: T1543.003
+    name: "Create or Modify System Process: Windows Service"
+    tactic: [persistence, privilege-escalation]
+  - technique: T1569.002
+    name: "System Services: Service Execution"
+    tactic: execution
+logic:
+  type: single
+  match:
+    - channel: System
+      event_id: 7045
+      ImagePath|contains: &suspicious
+        - cmd.exe
+        - "cmd "
+        - "%comspec%"
+        - powershell
+        - pwsh
+        - mshta
+        - rundll32
+        - regsvr32
+        - wscript
+        - cscript
+        - \\.\pipe\
+        - \appdata\
+        - \users\public\
+        - \windows\temp\
+        - \\127.0.0.1\
+        - admin$
+    - channel: Security
+      event_id: 4697
+      ServiceFileName|contains: *suspicious
+false_positives:
+  - Some legitimate management or backup tools wrap their service in cmd.exe or a script. These are rare and repeat with the same service name on many hosts.
+references:
+  - https://attack.mitre.org/techniques/T1543/003/
+  - https://attack.mitre.org/techniques/T1569/002/

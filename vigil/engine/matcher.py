@@ -99,19 +99,42 @@ class Block:
 
 @dataclass(slots=True, frozen=True)
 class Selector:
-    """A ``match`` block plus optional ``exclude`` blocks."""
+    """``match`` blocks (any one is enough: OR) plus optional ``exclude`` blocks.
 
-    match: Block
+    Most rules have a single match block. Several are needed when the same
+    thing is logged in different shapes, e.g. a service install is 7045 with
+    ``ImagePath`` in the System log but 4697 with ``ServiceFileName`` in Security.
+    """
+
+    match: tuple[Block, ...]
     exclude: tuple[Block, ...] = field(default=())
 
     def test(self, event: Event) -> list[str] | None:
-        reasons = self.match.test(event)
+        reasons = None
+        for block in self.match:
+            reasons = block.test(event)
+            if reasons is not None:
+                break
         if reasons is None:
             return None
         for block in self.exclude:
             if block.test(event) is not None:
                 return None
         return reasons
+
+    def event_ids(self) -> frozenset[int] | None:
+        """Event IDs this selector can match, or None if any block is unrestricted."""
+        ids: set[int] = set()
+        for block in self.match:
+            own = block.event_ids()
+            if own is None:
+                return None
+            ids |= own
+        return frozenset(ids)
+
+    def describe(self) -> str:
+        blocks = ["; ".join(c.describe() for c in block.conditions) for block in self.match]
+        return blocks[0] if len(blocks) == 1 else " OR ".join(f"({b})" for b in blocks)
 
 
 def _explain(condition: Condition, value: str | None) -> str:

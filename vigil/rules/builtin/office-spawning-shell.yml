@@ -1,0 +1,50 @@
+id: office-spawning-shell
+title: Office application started a shell or script host
+description: >
+  Word, Excel, PowerPoint or another Office application started a command
+  shell, PowerShell, a script host or a common LOLBin. Normal documents do not
+  do this; malicious macros and exploits in phishing attachments do. Works on
+  Sysmon process creation (1) and on Security 4688 when it includes the parent
+  process (Windows 10 / Server 2016 and later), thanks to the normalised
+  process and parent_process fields.
+severity: high
+attack:
+  - technique: T1566.001
+    name: "Phishing: Spearphishing Attachment"
+    tactic: initial-access
+  - technique: T1204.002
+    name: "User Execution: Malicious File"
+    tactic: execution
+logic:
+  type: single
+  match:
+    - channel: Microsoft-Windows-Sysmon/Operational
+      event_id: 1
+      parent_process|endswith: &office
+        - \winword.exe
+        - \excel.exe
+        - \powerpnt.exe
+        - \outlook.exe
+        - \mspub.exe
+        - \onenote.exe
+        - \msaccess.exe
+      process|endswith: &shells
+        - \cmd.exe
+        - \powershell.exe
+        - \pwsh.exe
+        - \wscript.exe
+        - \cscript.exe
+        - \mshta.exe
+        - \rundll32.exe
+        - \regsvr32.exe
+        - \certutil.exe
+        - \bitsadmin.exe
+    - channel: Security
+      event_id: 4688
+      parent_process|endswith: *office
+      process|endswith: *shells
+false_positives:
+  - Some add-ins and document-management integrations start helper processes from Office. They come back with the same command line on many hosts.
+references:
+  - https://attack.mitre.org/techniques/T1566/001/
+  - https://attack.mitre.org/techniques/T1204/002/

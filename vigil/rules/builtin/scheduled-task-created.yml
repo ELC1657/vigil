@@ -1,0 +1,23 @@
+id: scheduled-task-created
+title: Scheduled task created
+description: >
+  A scheduled task was registered (4698). Attackers use scheduled tasks to run
+  code at boot, at logon or on a timer, and to execute commands on remote hosts
+  (for example through the ATSVC/Task Scheduler RPC interface). The task
+  definition, including the command it runs, is in TaskContent.
+severity: low
+attack:
+  - technique: T1053.005
+    name: "Scheduled Task/Job: Scheduled Task"
+    tactic: [execution, persistence, privilege-escalation]
+logic:
+  type: single
+  match:
+    channel: Security
+    event_id: 4698
+false_positives:
+  - Software installers and updaters (browsers, Office, drivers, backup and AV agents) create tasks all the time. Review TaskName, the author and the command in TaskContent.
+  - Group Policy deploying tasks to many hosts at once.
+references:
+  - https://attack.mitre.org/techniques/T1053/005/
+  - https://learn.microsoft.com/en-us/windows/security/threat-protection/auditing/event-4698

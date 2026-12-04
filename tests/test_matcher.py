@@ -103,3 +103,38 @@ def test_hex_value_is_not_turned_into_a_number():
 def test_bad_regex_is_a_rule_error():
     with pytest.raises(RuleError, match="invalid regex"):
         selector({"CommandLine|re": "("})
+
+
+def test_match_list_is_any_of_its_blocks():
+    from vigil.rules import parse_rule
+
+    rule = parse_rule(
+        {
+            "id": "t",
+            "title": "t",
+            "description": "t",
+            "severity": "low",
+            "attack": [{"technique": "T1000", "name": "x", "tactic": "execution"}],
+            "logic": {
+                "match": [
+                    {"event_id": "7045", "ImagePath|contains": "cmd"},
+                    {"event_id": "4697", "ServiceFileName|contains": "cmd"},
+                ]
+            },
+        }
+    )
+    sel = rule.logic.selector
+    assert sel.event_ids() == frozenset({7045, 4697})
+    assert sel.test(make_event(7045, "System", ImagePath="cmd.exe /c x")) is not None
+    assert sel.test(make_event(4697, ServiceFileName="cmd.exe /c x")) is not None
+    # the field of the other shape does not count: 7045 has no ServiceFileName
+    assert sel.test(make_event(7045, "System", ServiceFileName="cmd.exe")) is None
+    assert (
+        sel.describe() == "(event_id = 7045; ImagePath contains cmd) OR "
+        "(event_id = 4697; ServiceFileName contains cmd)"
+    )
+
+
+def test_match_list_must_not_be_empty():
+    with pytest.raises(RuleError, match="must not be an empty list"):
+        selector([])

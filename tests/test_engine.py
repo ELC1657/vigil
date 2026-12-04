@@ -159,3 +159,84 @@ def test_detections_are_sorted_by_time():
     r = rule({"match": {"event_id": "4624"}})
     hits = run(r, [make_event(4624, seconds=50), make_event(4624, seconds=5)])
     assert hits[0].first_seen < hits[1].first_seen
+
+
+# --------------------------------------------------------------------------- sequence
+
+
+def sequence_rule(window: str = "1h"):
+    return rule(
+        {
+            "type": "sequence",
+            "first": {"match": {"event_id": "4720"}},
+            "then": {"match": {"event_id": ["4728", "4732", "4756"]}},
+            "join": {"TargetSid": "MemberSid"},
+            "window": window,
+        },
+        "seq",
+    )
+
+
+def created(sid: str, seconds: float, name: str = "bob"):
+    return make_event(
+        4720, seconds=seconds, TargetUserName=name, TargetSid=sid, SubjectUserName="admin"
+    )
+
+
+def added(sid: str, seconds: float, group: str = "Administrators"):
+    return make_event(
+        4732, seconds=seconds, MemberSid=sid, TargetUserName=group, SubjectUserName="admin"
+    )
+
+
+SID = "S-1-5-21-1-2-3-1110"
+
+
+def test_sequence_fires_when_then_follows_first_for_same_entity():
+    hits = run(sequence_rule(), [created(SID, 0), added(SID, 30)])
+    assert len(hits) == 1
+    assert [e.event_id for e in hits[0].events] == [4720, 4732]
+    assert hits[0].group == {"TargetSid": SID}
+    assert any(r.startswith("linked by TargetSid -> MemberSid") for r in hits[0].reasons)
+    assert any("30s later" in r for r in hits[0].reasons)
+
+
+def test_sequence_needs_the_same_entity():
+    assert run(sequence_rule(), [created(SID, 0), added("S-1-5-21-1-2-3-9999", 30)]) == []
+
+
+def test_sequence_join_is_case_insensitive():
+    assert len(run(sequence_rule(), [created(SID.lower(), 0), added(SID, 30)])) == 1
+
+
+def test_sequence_needs_the_right_order():
+    assert run(sequence_rule(), [added(SID, 0), created(SID, 30)]) == []
+
+
+def test_sequence_respects_the_window():
+    assert run(sequence_rule("1h"), [created(SID, 0), added(SID, 3601)]) == []
+    assert len(run(sequence_rule("1h"), [created(SID, 0), added(SID, 3600)])) == 1
+
+
+def test_sequence_same_second_counts():
+    assert len(run(sequence_rule(), [created(SID, 0), added(SID, 0)])) == 1
+
+
+def test_sequence_groups_follow_ups_into_one_detection():
+    events = [
+        created(SID, 0),
+        added(SID, 10, "Administrators"),
+        added(SID, 20, "Remote Desktop Users"),
+    ]
+    hits = run(sequence_rule(), list(reversed(events)))  # unsorted input
+    assert len(hits) == 1
+    assert len(hits[0].events) == 3
+    assert hits[0].events[0].event_id == 4720
+
+
+def test_sequence_raw_dropped_for_unpaired_candidates():
+    lonely = created("S-1-5-21-1-2-3-4444", 0)
+    first, then = created(SID, 0), added(SID, 5)
+    run(sequence_rule(), [lonely, first, then])
+    assert lonely.raw is None
+    assert first.raw is not None and then.raw is not None

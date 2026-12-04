@@ -22,7 +22,7 @@ import yaml
 
 from vigil.engine.matcher import Block, Condition, Op, Selector
 from vigil.models import Severity, Technique
-from vigil.rules.schema import Logic, Rule, SingleLogic, ThresholdLogic
+from vigil.rules.schema import Logic, Rule, SequenceLogic, SingleLogic, ThresholdLogic
 
 BUILTIN_DIR = Path(__file__).parent / "builtin"
 
@@ -57,7 +57,11 @@ _RULE_KEYS = {
 }
 _REQUIRED = ("id", "title", "description", "severity", "attack", "logic")
 _SINGLE_KEYS = {"type", "match", "exclude"}
-_THRESHOLD_KEYS = _SINGLE_KEYS | {"group_by", "threshold", "window", "distinct"}
+_LOGIC_KEYS = {
+    "single": _SINGLE_KEYS,
+    "threshold": _SINGLE_KEYS | {"group_by", "threshold", "window", "distinct"},
+    "sequence": {"type", "first", "then", "join", "window"},
+}
 
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _TECHNIQUE_RE = re.compile(r"^T\d{4}(\.\d{3})?$")
@@ -168,25 +172,17 @@ def _techniques(value: Any) -> tuple[Technique, ...]:
 def _logic(value: Any) -> Logic:
     logic = _mapping(value, "logic")
     kind = _string(logic.get("type", "single"), "logic.type")
-    if kind not in {"single", "threshold"}:
-        raise RuleError(f"logic.type {kind!r} must be 'single' or 'threshold'")
-    _check_keys(logic, _THRESHOLD_KEYS if kind == "threshold" else _SINGLE_KEYS, "logic")
+    if kind not in _LOGIC_KEYS:
+        raise RuleError(f"logic.type {kind!r} must be one of: {', '.join(_LOGIC_KEYS)}")
+    _check_keys(logic, _LOGIC_KEYS[kind], "logic")
+    if kind == "sequence":
+        return _sequence(logic)
 
-    if "match" not in logic:
-        raise RuleError("logic.match is required")
-    match = _block(logic["match"], "logic.match")
-    exclude_items = logic.get("exclude") or []
-    exclude = tuple(
-        _block(item, f"logic.exclude[{i}]")
-        for i, item in enumerate(_list(exclude_items, "logic.exclude"))
-    )
-    selector = Selector(match=match, exclude=exclude)
+    selector = _selector(logic, "logic")
     if kind == "single":
         return SingleLogic(selector=selector)
 
-    for key in ("group_by", "threshold", "window"):
-        if key not in logic:
-            raise RuleError(f"logic.{key} is required for threshold rules")
+    _require(logic, ("group_by", "threshold", "window"), "threshold")
     group_by = _string_list(logic["group_by"], "logic.group_by", allow_scalar=True)
     if not group_by:
         raise RuleError("logic.group_by needs at least one field")
@@ -202,6 +198,55 @@ def _logic(value: Any) -> Logic:
         window=parse_window(_string(logic["window"], "logic.window")),
         distinct=distinct,
     )
+
+
+def _sequence(logic: dict[str, Any]) -> SequenceLogic:
+    _require(logic, ("first", "then", "join", "window"), "sequence")
+    steps = []
+    for step in ("first", "then"):
+        block = _mapping(logic[step], f"logic.{step}")
+        _check_keys(block, {"match", "exclude"}, f"logic.{step}")
+        steps.append(_selector(block, f"logic.{step}"))
+    join_map = _mapping(logic["join"], "logic.join")
+    if not join_map:
+        raise RuleError("logic.join needs at least one 'first_field: then_field' pair")
+    join = tuple(
+        (
+            _field_name(first, "logic.join"),
+            _field_name(_string(then, f"logic.join.{first}"), f"logic.join.{first}"),
+        )
+        for first, then in join_map.items()
+    )
+    return SequenceLogic(
+        first=steps[0],
+        then=steps[1],
+        join=join,
+        window=parse_window(_string(logic["window"], "logic.window")),
+    )
+
+
+def _selector(block: dict[str, Any], where: str) -> Selector:
+    if "match" not in block:
+        raise RuleError(f"{where}.match is required")
+    raw_match = block["match"]
+    if isinstance(raw_match, list):  # a list of blocks: any one of them may match
+        if not raw_match:
+            raise RuleError(f"{where}.match must not be an empty list")
+        match = tuple(_block(b, f"{where}.match[{i}]") for i, b in enumerate(raw_match))
+    else:
+        match = (_block(raw_match, f"{where}.match"),)
+    exclude_items = block.get("exclude") or []
+    exclude = tuple(
+        _block(item, f"{where}.exclude[{i}]")
+        for i, item in enumerate(_list(exclude_items, f"{where}.exclude"))
+    )
+    return Selector(match=match, exclude=exclude)
+
+
+def _require(logic: dict[str, Any], keys: tuple[str, ...], kind: str) -> None:
+    for key in keys:
+        if key not in logic:
+            raise RuleError(f"logic.{key} is required for {kind} rules")
 
 
 def _block(value: Any, where: str) -> Block:

@@ -16,6 +16,10 @@ class SingleLogic:
 
     selector: Selector
 
+    @property
+    def selectors(self) -> tuple[Selector, ...]:
+        return (self.selector,)
+
 
 @dataclass(slots=True, frozen=True)
 class ThresholdLogic:
@@ -32,8 +36,33 @@ class ThresholdLogic:
     window: timedelta
     distinct: str | None = None
 
+    @property
+    def selectors(self) -> tuple[Selector, ...]:
+        return (self.selector,)
 
-Logic = SingleLogic | ThresholdLogic
+
+@dataclass(slots=True, frozen=True)
+class SequenceLogic:
+    """Fires when a ``first`` event is followed by a ``then`` event for the same entity.
+
+    ``join`` pairs a field of the first event with a field of the second, because
+    Windows often names the same thing differently in related events: the account
+    created in 4720 is ``TargetSid``, the same account added to a group in 4732
+    is ``MemberSid``. All pairs must be equal (case-insensitive), and the second
+    event must come no later than ``window`` after the first.
+    """
+
+    first: Selector
+    then: Selector
+    join: tuple[tuple[str, str], ...]  # (field on first, field on then)
+    window: timedelta
+
+    @property
+    def selectors(self) -> tuple[Selector, ...]:
+        return (self.first, self.then)
+
+
+Logic = SingleLogic | ThresholdLogic | SequenceLogic
 
 
 @dataclass(slots=True, frozen=True)
@@ -50,7 +79,11 @@ class Rule:
 
     @property
     def kind(self) -> str:
-        return "threshold" if isinstance(self.logic, ThresholdLogic) else "single"
+        if isinstance(self.logic, ThresholdLogic):
+            return "threshold"
+        if isinstance(self.logic, SequenceLogic):
+            return "sequence"
+        return "single"
 
     @property
     def tactics(self) -> tuple[str, ...]:

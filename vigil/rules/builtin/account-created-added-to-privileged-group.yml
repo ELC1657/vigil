@@ -1,0 +1,44 @@
+id: account-created-added-to-privileged-group
+title: New account added to a privileged group
+description: >
+  A user account was created (4720) and, shortly after, the same account was
+  added to a privileged group such as Administrators or Domain Admins
+  (4728 global, 4732 local, 4756 universal group). Creating an account and
+  making it an administrator in one go is a classic way to keep access. The two
+  events name the account differently: TargetSid in 4720, MemberSid in the group
+  change, so they are joined on those fields.
+severity: high
+attack:
+  - technique: T1136
+    name: Create Account
+    tactic: persistence
+  - technique: T1098
+    name: Account Manipulation
+    tactic: [persistence, privilege-escalation]
+logic:
+  type: sequence
+  first:
+    match:
+      channel: Security
+      event_id: 4720
+  then:
+    match:
+      - channel: Security
+        event_id: [4728, 4732, 4756]
+        TargetSid|re:
+          - '^S-1-5-32-(544|548|549|550|551|555|578|580)$'   # Administrators, Account/Server/Print/Backup Operators, RDP, Hyper-V, Remote Management
+          - '^S-1-5-21-.+-(512|518|519|520|526|527)$'        # Domain/Schema/Enterprise Admins, GPO Creators, Key Admins
+      - channel: Security
+        event_id: [4728, 4732, 4756]
+        TargetUserName: DnsAdmins                            # no fixed SID
+  join:
+    TargetSid: MemberSid
+  window: 24h
+false_positives:
+  - Help desk or onboarding creating an administrator account by hand. Check who did it (SubjectUserName) and whether there is a ticket.
+  - Provisioning tools that create service or admin accounts automatically; these repeat with the same subject account and naming pattern.
+references:
+  - https://attack.mitre.org/techniques/T1136/
+  - https://attack.mitre.org/techniques/T1098/
+  - https://learn.microsoft.com/en-us/windows/security/threat-protection/auditing/event-4720
+  - https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/understand-security-identifiers

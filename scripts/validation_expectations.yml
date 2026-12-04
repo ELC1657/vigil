@@ -1,0 +1,268 @@
+# Hand-reviewed expectations for the built-in rules against EVTX-ATTACK-SAMPLES.
+#
+# For each rule:
+#   expected     sample files the rule should fire on (a miss here is a regression)
+#   reviewed     files the rule fires on that are not the technique the rule is
+#                named after, with the explanation (false positives and side hits)
+#   reviewed_default
+#                explanation used for any other hit (only for noisy rules where
+#                every extra hit has the same cause)
+#   known_misses files that show the technique but where the rule does not fire,
+#                and why
+#   checked      related-looking files where not firing is correct, and why
+#   note         anything else worth knowing about the rule's coverage
+#
+# File names are matched by base name. Every claim here was checked against the
+# events in the file, not just its name.
+
+password-spraying:
+  expected:
+    kerberos_pwd_spray_4771.evtx: >
+      Kerberos password spray: 9 accounts from 172.16.66.1 within one second
+      (4771 pre-authentication failures and 4768 with status 0x6, unknown user).
+  known_misses:
+    MSSQL_multiple_failed_logon_EventID_18456.evtx: >
+      10 failed SQL Server logins for 10 different logins (sa, root, internal
+      certificate logins), logged by SQL Server as Application event 18456. The
+      rule only reads Windows authentication events in the Security log.
+
+brute-force-single-account:
+  note: >
+    No sample records repeated failures for one Windows account (the dataset has
+    a single 4625). Covered by unit tests only.
+
+kerberoasting-rc4:
+  note: >
+    No sample contains a 4769 with RC4 (0x17) encryption: the only 4769s use
+    AES (0x12). ACL_ForcePwd_SPNAdd_User_Computer_Accounts.evtx shows an SPN
+    being added (the preparation for targeted Kerberoasting) but not the ticket
+    request itself. Covered by unit tests only.
+
+asrep-roasting:
+  note: >
+    No sample contains a 4768 with PreAuthType 0. Covered by unit tests only.
+
+pass-the-hash-seclogo:
+  expected:
+    LM_4624_mimikatz_sekurlsa_pth_source_machine.evtx: >
+      Mimikatz sekurlsa::pth on the source machine: 4624 logon type 9 via seclogo.
+  reviewed:
+    Invoke_TokenDuplication_UAC_Bypass4624.evtx: >
+      UAC bypass by token duplication. It starts a process with
+      CreateProcessWithLogonW and network-only credentials, which logs the same
+      type 9 / seclogo logon. Malicious, but not pass-the-hash.
+    security_4624_4673_token_manip.evtx: >
+      Token manipulation through the same network-only logon API. Malicious,
+      but not pass-the-hash.
+    tutto_malseclogon.evtx: >
+      MalSeclogon abuses the Secondary Logon service to get a handle to LSASS,
+      creating a type 9 / seclogo logon on the way. Credential dumping (also
+      caught by lsass-memory-access), not pass-the-hash.
+  known_misses:
+    ImpersonateUser-via local Pass The Hash Sysmon and Security.evtx: >
+      Pass-the-hash seen from the target side: a 4624 type 3 NTLM network
+      logon. The rule looks for the source-side signature (type 9 / seclogo);
+      flagging every NTLM network logon would be far too noisy without a
+      baseline of normal logons.
+
+account-created-added-to-privileged-group:
+  known_misses:
+    sysmon_local_account_creation_and_added_admingroup_12_13.evtx: >
+      The account creation (users "support" and "sqlsvc") and the Administrators
+      membership change are only visible as Sysmon registry writes to the SAM
+      hive (...\Users\Names\support, Builtin\Aliases\00000220). The file has no
+      Security 4720/4732 events, which is what the rule reads.
+  checked:
+    DE_Fake_ComputerAccount_4720.evtx: >
+      4720 for two accounts named "$" (fake computer accounts) that are never
+      added to a group, so there is no sequence to complete.
+  note: >
+    No sample has both a 4720 and a later privileged group change for the same
+    SID. The sequence logic is covered by unit tests.
+
+privileged-group-member-added:
+  expected:
+    Network_Service_Guest_added_to_admins_4732.evtx: >
+      Guest (RID 501) and NETWORK SERVICE (S-1-5-20) added to the local
+      Administrators group (4732, S-1-5-32-544).
+  known_misses:
+    sysmon_local_account_creation_and_added_admingroup_12_13.evtx: >
+      Administrators membership change only visible as a Sysmon registry write
+      to the SAM hive (Builtin\Aliases\00000220); no Security 4732 in the file.
+
+event-log-cleared:
+  expected:
+    DE_1102_security_log_cleared.evtx: Security log cleared (1102).
+    DE_104_system_log_cleared.evtx: System log cleared (104).
+  reviewed_default: >
+    The log was cleared at the start of the recording, before the attack named
+    in the file name: lab preparation rather than the technique being shown.
+    The event is real, which is why the rule is low severity on its own and is
+    meant to be weighed in context (incidents).
+  checked:
+    DE_EventLog_Service_Crashed.evtx: >
+      The Event Log service was crashed, not cleared (T1562.002, impair
+      defenses). No 1102/104.
+    DE_WinEventLogSvc_Crash_System_7036.evtx: Event Log service stopped (7036), not cleared.
+
+scheduled-task-created:
+  expected:
+    temp_scheduled_task_4698_4699.evtx: Task \CYAlyNSS created (4698) and deleted again (4699).
+    LM_ScheduledTask_ATSVC_target_host.evtx: Remote task \CYAlyNSS created on the target through ATSVC.
+    PrivEsc_SeImpersonatePriv_enabled_back_for_upnp_localsvc_4698.evtx: >
+      Task \FullPowersTask created to get a service account's full privileges back.
+  known_misses:
+    remote task update 4624 4702 same logonid.evtx: >
+      An existing task (\LMST) was modified (4702), not created. The rule only
+      covers 4698.
+    rundll32_cmd_schtask.evtx: &sysmon_only_task >
+      The task is created with schtasks.exe /Create, but the file only has
+      Sysmon events (process creation), no Security 4698. A command-line rule
+      for schtasks /create would catch it.
+    exec_persist_rundll32_mshta_scheduledtask_sysmon_1_3_11.evtx: *sysmon_only_task
+    sysmon_1_11_exec_as_system_via_schedtask.evtx: *sysmon_only_task
+  checked:
+    LM_sysmon_remote_task_src_powershell.evtx: >
+      Source side of a remote task creation: only network connections (Sysmon 3)
+      and an image load. The task itself was created on the other host.
+
+service-installed:
+  expected:
+    LM_Remote_Service02_7045.evtx: Three services installed remotely (spoolfool, spoolsv, remotesvc).
+    System_7045_namedpipe_privesc.evtx: Service WinPwnage installed for named-pipe privilege escalation.
+  known_misses:
+    LM_Remote_Service01_5145_svcctl.evtx: &no_7045 >
+      Remote service management is only visible as share/pipe access (5145) or
+      Sysmon events; the file has no 7045 or 4697, which is what the rule reads.
+    LM_renamed_psexecsvc_5145.evtx: *no_7045
+    DE_renamed_psexec_service_sysmon_17_18.evtx: *no_7045
+    LM_sysmon_psexec_smb_meterpreter.evtx: *no_7045
+    sysmon_privesc_psexec_dwell.evtx: *no_7045
+    apt10_jjs_sideloading_prochollowing_persist_as_service_sysmon_1_7_8_13.evtx: >
+      The service HxUpdateServiceInfo is created by writing its registry keys
+      directly (Sysmon 13 on ...\services\HxUpdateServiceInfo\ImagePath); no
+      7045/4697 in the file.
+
+service-installed-suspicious-command:
+  expected:
+    LM_Remote_Service02_7045.evtx: Services spoolfool and spoolsv run "cmd.exe".
+    System_7045_namedpipe_privesc.evtx: Service runs "%COMSPEC% /c ... > \\.\pipe\WinPwnagePipe".
+  note: >
+    The third service in LM_Remote_Service02_7045.evtx (remotesvc -> calc.exe)
+    is deliberately not flagged: its path is not suspicious on its own; it is
+    still reported by service-installed. Files without 7045/4697 are listed
+    under service-installed.
+
+suspicious-powershell-scriptblock:
+  expected:
+    Powershell_4104_MiniDumpWriteDump_Lsass.evtx: Script calling MiniDumpWriteDump on LSASS.
+    phish_windows_credentials_powershell_scriptblockLog_4104.evtx: >
+      Gzip + Base64 loader, then a fake Windows credential prompt (PromptForCredential).
+    exec_emotet_ps_4104.evtx: Emotet downloader with '+' string splitting and backtick obfuscation.
+  known_misses:
+    exec_emotet_ps_800_new-item.evtx: &classic_ps >
+      Only the classic "Windows PowerShell" log (event 800, pipeline execution
+      details) was recorded, no 4104 script block. The rule reads 4104 only.
+    exec_emotet_ps_800_get-item.evtx: *classic_ps
+    exec_emotet_ps_800_invoke-item.evtx: *classic_ps
+    exec_emotet_ps_800_new-object.evtx: *classic_ps
+  checked:
+    babyshark_mimikatz_powershell.evtx: &sysmon_ps >
+      PowerShell activity only visible through Sysmon (process, image load,
+      LSASS access); no script block logging in the file. The LSASS access is
+      caught by lsass-memory-access.
+    sysmon_3_10_Invoke-Mimikatz_hosted_Github.evtx: *sysmon_ps
+
+lsass-memory-access:
+  expected:
+    sysmon_10_lsass_mimikatz_sekurlsa_logonpasswords.evtx: mimikatz.exe, 0x1010.
+    sysmon_10_11_lsass_memdump.evtx: procdump.exe and Task Manager dump, 0x1fffff.
+    sysmon_10_11_outlfank_dumpert_and_andrewspecial_memdump.evtx: Dumpert, AndrewSpecial and rundll32, 0x1fffff.
+    sysmon_2x10_lsass_with_different_pid_RtlCreateProcessReflection.evtx: procdump with process reflection, 0x1fffff.
+    sysmon_3_10_Invoke-Mimikatz_hosted_Github.evtx: Invoke-Mimikatz in PowerShell, 0x143a.
+    babyshark_mimikatz_powershell.evtx: Mimikatz loaded in PowerShell, 0x1010.
+    CA_sysmon_hashdump_cmd_meterpreter.evtx: Meterpreter hashdump, 0x1f1fff.
+    DE_BYOV_Zam64_CA_Memdump_sysmon_7_10.evtx: PPL killed with a vulnerable driver, then LSASS dumped, 0x1fffff.
+    tutto_malseclogon.evtx: MalSeclogon getting an LSASS handle through seclogon, 0x1410.
+    PanacheSysmon_vs_AtomicRedTeam01.evtx: Atomic Red Team credential dumping test, PowerShell 0x1010.
+  reviewed:
+    discovery_meterpreter_ps_cmd_process_listing_sysmon_10.evtx: >
+      False positive for credential theft: Meterpreter's "ps" opens every
+      process, LSASS included, with 0x1410 (query + read) to list them.
+      Malicious, but discovery.
+    sysmon_20_21_1_CommandLineEventConsumer.evtx: >
+      False positive: python.exe opens both winlogon.exe and lsass.exe with
+      0x1410 while the file records WMI event-consumer persistence. Nothing in
+      the file shows a dump; it looks like process enumeration.
+  known_misses:
+    sysmon_rdrleakdiag_lsass_dump.evtx: >
+      LSASS dumped with rdrleakdiag.exe /p <lsass pid> /fullmemdmp. The file
+      has the process creation (Sysmon 1) but no Sysmon 10 for the LSASS handle,
+      so this rule has nothing to match. A command-line rule for known dumping
+      tools would catch it.
+    CA_hashdump_4663_4656_lsass_access.evtx: >
+      The LSASS handle (cscript.exe, 0x1f3fff) is recorded by Security object
+      access auditing (4656/4663), not by Sysmon 10. The rule only reads Sysmon.
+    ppl_bypass_ppldump_knowdll_hijack_sysmon_security.evtx: >
+      PPLdump opens LSASS with 0x1000 (query limited information) only; the dump
+      happens inside a protected process through a hijacked KnownDLL, which Sysmon
+      10 does not show. 0x1000 is far too common to alert on. The services.exe
+      accesses in the file are excluded on purpose.
+    LsassSilentProcessExit_process_exit_monitor_3001_lsass.evtx: >
+      LSASS dumped through the SilentProcessExit / WerFault mechanism, logged
+      only as Application event 3001 (process exit monitoring); no Sysmon 10.
+  checked:
+    sysmon_10_1_memdump_comsvcs_minidump.evtx: >
+      The comsvcs.dll MiniDump technique is used here, but against notepad.exe
+      (rundll32 -> notepad.exe, 0x1fffff), not LSASS.
+    sysmon_privesc_from_admin_to_system_handle_inheritance.evtx: >
+      python.exe opens LSASS with 0x101ffb to inherit a SYSTEM handle for
+      privilege escalation, not to read credentials. That access mask is not in
+      the list.
+
+dcsync:
+  expected:
+    CA_DCSync_4662.evtx: >
+      Administrator requests DS-Replication-Get-Changes and Get-Changes-All on
+      the domain object (Mimikatz lsadump::dcsync).
+  checked:
+    ACL_ForcePwd_SPNAdd_User_Computer_Accounts.evtx: >
+      The replication GUID is requested by DC1$, a real domain controller:
+      excluded by design.
+    "DACL_DCSync_Right_Powerview_ Add-DomainObjectAcl.evtx": >
+      DCSync rights being granted with PowerView Add-DomainObjectAcl (4662 with
+      WRITE_DAC). The replication itself is not in the file; granting the rights
+      is a different step (domain policy / permission modification).
+    persistence_security_dcshadow_4742.evtx: >
+      DCShadow (T1207) registers a rogue DC and uses the replication-topology
+      right (1131f6ac), not the GUIDs DCSync needs.
+
+office-spawning-shell:
+  expected:
+    sideloading_uacbypass_rundll32_injection_c2.evtx: WINWORD.EXE starts cmd.exe and rundll32.exe.
+  known_misses:
+    maldoc_mshta_via_shellbrowserwind_rundll32.evtx: >
+      The macro starts mshta through the ShellBrowserWindow COM object, so
+      mshta's parent is explorer.exe, not WINWORD.EXE. This parent-process
+      trick defeats any parent/child rule; it needs a different detection (for
+      example mshta started by explorer with a file from Users\Public).
+    exec_emotet_sysmon_1.evtx: >
+      Only one process creation is recorded: PowerShell starting the downloaded
+      payload. The Word -> PowerShell step is not in the file.
+
+run-key-persistence:
+  expected:
+    DE_timestomp_and_dll_sideloading_and_RunPersist.evtx: Run value 360v written by the sideloaded binary.
+    sideloading_injection_persistence_run_key.evtx: Run value Tendyron.
+    PanacheSysmon_vs_AtomicRedTeam01.evtx: Atomic Red Team Run, RunOnce and RunOnceEx tests.
+    lm_remote_registry_sysmon_1_13_3.evtx: Run value SUpdate written remotely through the Remote Registry service.
+    wmi_remote_registry_sysmon.evtx: Run value wmipers written remotely through WMI.
+    evasion_persis_hidden_run_keyvalue_sysmon_13.evtx: Run value with a hidden (null-prefixed) name.
+  known_misses:
+    persistence_startup_UserShellStartup_Folder_Changed_sysmon_13.evtx: >
+      Same ATT&CK technique, different mechanism: the Startup folder location is
+      changed under Explorer\User Shell Folders. The rule only covers Run keys.
+    lateral_movement_startup_3_11.evtx: &startup_file >
+      A program is dropped into a Startup folder (Sysmon 11 file creation). Same
+      ATT&CK technique, but the rule only covers registry Run keys.
+    LM_tsclient_startup_folder.evtx: *startup_file

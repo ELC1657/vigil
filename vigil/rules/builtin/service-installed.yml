@@ -1,0 +1,25 @@
+id: service-installed
+title: New service installed
+description: >
+  A new Windows service was installed (System 7045 or Security 4697). Services
+  run as SYSTEM and start automatically, so they are used for persistence and
+  privilege escalation, and tools like PsExec install a service on the remote
+  host to execute commands. See service-installed-suspicious-command for
+  services whose command line itself looks malicious.
+severity: low
+attack:
+  - technique: T1543.003
+    name: "Create or Modify System Process: Windows Service"
+    tactic: [persistence, privilege-escalation]
+logic:
+  type: single
+  match:
+    - channel: System
+      event_id: 7045
+    - channel: Security
+      event_id: 4697
+false_positives:
+  - Software and driver installs, updates and AV agents install services regularly. Check ServiceName, the binary path and the account.
+references:
+  - https://attack.mitre.org/techniques/T1543/003/
+  - https://learn.microsoft.com/en-us/windows/security/threat-protection/auditing/event-4697

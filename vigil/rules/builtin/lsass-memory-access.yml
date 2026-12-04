@@ -1,0 +1,47 @@
+id: lsass-memory-access
+title: LSASS process memory accessed
+description: >
+  A process opened lsass.exe with access rights that allow reading its memory
+  (Sysmon event 10). LSASS holds credentials of logged-on users, and tools like
+  Mimikatz (0x1010), ProcDump, comsvcs MiniDump, Dumpert and Task Manager
+  "Create dump file" (0x1fffff and similar) need these rights to steal them.
+  Well-known Windows processes that legitimately manage LSASS are excluded by
+  full path, so a renamed copy elsewhere still fires.
+severity: high
+attack:
+  - technique: T1003.001
+    name: "OS Credential Dumping: LSASS Memory"
+    tactic: credential-access
+logic:
+  type: single
+  match:
+    channel: Microsoft-Windows-Sysmon/Operational
+    event_id: 10
+    TargetImage|endswith: \lsass.exe
+    GrantedAccess:
+      - "0x1010"
+      - "0x1038"
+      - "0x1410"
+      - "0x1438"
+      - "0x143a"
+      - "0x147a"
+      - "0x1f0fff"
+      - "0x1f1fff"
+      - "0x1f2fff"
+      - "0x1f3fff"
+      - "0x1fffff"
+      - "0x40"
+  exclude:
+    - SourceImage:
+        - C:\Windows\system32\wininit.exe
+        - C:\Windows\system32\csrss.exe
+        - C:\Windows\system32\services.exe
+        - C:\Windows\system32\lsm.exe
+        - C:\Windows\system32\wbem\wmiprvse.exe
+false_positives:
+  - Security products (AV/EDR) read LSASS memory to protect it. Add their exact paths as exclusions, after checking they are what they claim to be.
+  - Task Manager dumps by an administrator troubleshooting LSASS; rare, and worth confirming with the person.
+  - 0x1410 (query + read) is also used by some monitoring and inventory tools.
+references:
+  - https://attack.mitre.org/techniques/T1003/001/
+  - https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon#event-id-10-processaccess

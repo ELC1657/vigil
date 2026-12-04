@@ -1,0 +1,42 @@
+id: suspicious-powershell-scriptblock
+title: Suspicious PowerShell script block
+description: >
+  PowerShell script block logging (4104) recorded code with typical offensive
+  or obfuscation patterns: running downloaded or decoded code (IEX,
+  DownloadString, FromBase64String, compressed payloads), credential theft
+  (MiniDumpWriteDump, credential prompts, Mimikatz), AMSI bypasses or heavy
+  string-splitting and backtick obfuscation. Script block logging records the
+  code after decoding, so it sees through -EncodedCommand.
+severity: medium
+attack:
+  - technique: T1059.001
+    name: "Command and Scripting Interpreter: PowerShell"
+    tactic: execution
+logic:
+  type: single
+  match:
+    channel: Microsoft-Windows-PowerShell/Operational
+    event_id: 4104
+    ScriptBlockText|re:
+      - '\biex\b'
+      - 'invoke-expression'
+      - '-enc(odedcommand)?\b'
+      - 'downloadstring|downloadfile|downloaddata'
+      - 'net\.webclient'
+      - 'frombase64string'
+      - 'io\.compression\.(gzip|deflate)stream'
+      - 'reflection\.assembly\]::load'
+      - 'virtualalloc|createremotethread|writeprocessmemory'
+      - 'minidumpwritedump'
+      - 'invoke-mimikatz|sekurlsa|kerberos::'
+      - 'amsiutils|amsiinitfailed'
+      - 'promptforcredential'
+      - '(?s)(?:''\s*\+\s*''.*?){10}'      # 10+ string pieces glued with '+' ('ne'+'w-'+'item')
+      - '\w`[c-dg-mo-qsw-z]'               # backtick before a letter that is not an escape (`n `t ...): SecURi`T`ypRO`T`oCOL
+false_positives:
+  - Admin and deployment scripts legitimately use Invoke-Expression, web downloads and Base64. Look at what the script does, not only the pattern that matched.
+  - Some vendor modules and PowerShell's own modules contain these strings; they usually come from a known path and repeat on many hosts.
+  - PowerShell logs each large script in several 4104 parts (MessageNumber/MessageTotal); one script can produce several hits.
+references:
+  - https://attack.mitre.org/techniques/T1059/001/
+  - https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_logging_windows

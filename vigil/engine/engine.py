@@ -7,12 +7,12 @@ Usage (streaming, so the full event list never has to be in memory):
         engine.feed(event)
     detections = engine.finish()
 
-Single-event rules fire inside ``feed``. Threshold rules only *collect*
-candidate events in ``feed`` (events their selector matches, usually a tiny
-fraction of the total) and are evaluated in ``finish``, after sorting by time.
-That matters because log files are not read in time order: a folder of .evtx
-files from several hosts interleaves freely, and a sliding window over
-unsorted events would miss bursts.
+Single-event rules fire inside ``feed``. Threshold and sequence rules only
+*collect* candidate events in ``feed`` (events one of their selectors matches,
+usually a tiny fraction of the total) and are evaluated in ``finish``, after
+sorting by time. That matters because log files are not read in time order: a
+folder of .evtx files from several hosts interleaves freely, and a sliding
+window over unsorted events would miss bursts and sequences.
 
 Raw records: events arrive with ``raw`` attached. The engine keeps it only on
 events that end up in a Detection and clears it on everything else, so memory
@@ -27,19 +27,20 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 
 from vigil.models import Detection, Event
-from vigil.rules.schema import Rule, SingleLogic, ThresholdLogic
+from vigil.rules.schema import Rule, SequenceLogic, SingleLogic, ThresholdLogic
 
 
 class Engine:
     def __init__(self, rules: Iterable[Rule]) -> None:
         self.rules = list(rules)
         self.detections: list[Detection] = []
-        self._candidates: dict[str, list[Event]] = defaultdict(list)
+        # (rule id, step) -> candidate events; step is 0, or 0/1 for a sequence's first/then
+        self._candidates: dict[tuple[str, int], list[Event]] = defaultdict(list)
         # event_id -> rules that can match it; rules without an event_id filter see everything
         self._by_event_id: dict[int, list[Rule]] = defaultdict(list)
         self._any_event: list[Rule] = []
         for rule in self.rules:
-            ids = rule.logic.selector.match.event_ids()
+            ids = _event_ids(rule)
             if ids is None:
                 self._any_event.append(rule)
             else:
@@ -50,27 +51,35 @@ class Engine:
         """Offer one event to every relevant rule. Returns True if any rule used it."""
         used = False
         for rule in (*self._by_event_id.get(event.event_id, ()), *self._any_event):
-            reasons = rule.logic.selector.test(event)
-            if reasons is None:
-                continue
-            used = True
-            if isinstance(rule.logic, SingleLogic):
-                self.detections.append(Detection(rule=rule, events=[event], reasons=reasons))
-            else:
-                self._candidates[rule.id].append(event)
+            for step, selector in enumerate(rule.logic.selectors):
+                reasons = selector.test(event)
+                if reasons is None:
+                    continue
+                used = True
+                if isinstance(rule.logic, SingleLogic):
+                    self.detections.append(Detection(rule=rule, events=[event], reasons=reasons))
+                else:
+                    self._candidates[(rule.id, step)].append(event)
         if not used:
             event.raw = None
         return used
 
     def finish(self) -> list[Detection]:
-        """Evaluate threshold rules and return all detections, oldest first."""
+        """Evaluate threshold and sequence rules; return all detections, oldest first."""
         kept: set[int] = {id(e) for d in self.detections for e in d.events}
         for rule in self.rules:
-            if isinstance(rule.logic, ThresholdLogic):
-                found = evaluate_threshold(rule, rule.logic, self._candidates.get(rule.id, []))
-                self.detections.extend(found)
-                kept.update(id(e) for d in found for e in d.events)
-        # Candidates that never formed a burst do not need their raw record any more.
+            logic = rule.logic
+            if isinstance(logic, ThresholdLogic):
+                found = evaluate_threshold(rule, logic, self._candidates.get((rule.id, 0), []))
+            elif isinstance(logic, SequenceLogic):
+                firsts = self._candidates.get((rule.id, 0), [])
+                thens = self._candidates.get((rule.id, 1), [])
+                found = evaluate_sequence(rule, logic, firsts, thens)
+            else:
+                continue
+            self.detections.extend(found)
+            kept.update(id(e) for d in found for e in d.events)
+        # Candidates that never became part of a detection do not need their raw record.
         for events in self._candidates.values():
             for event in events:
                 if id(event) not in kept:
@@ -78,6 +87,17 @@ class Engine:
         self._candidates.clear()
         self.detections.sort(key=lambda d: (d.first_seen, d.rule.id))
         return self.detections
+
+
+def _event_ids(rule: Rule) -> frozenset[int] | None:
+    """Union of the event IDs every selector of the rule is limited to (None = any)."""
+    ids: set[int] = set()
+    for selector in rule.logic.selectors:
+        own = selector.event_ids()
+        if own is None:
+            return None
+        ids |= own
+    return frozenset(ids)
 
 
 # --------------------------------------------------------------------------- threshold
@@ -169,9 +189,75 @@ def _threshold_reasons(detection: Detection, logic: ThresholdLogic) -> list[str]
     ]
     if detail:
         reasons.append(detail)
-    reasons.append(
-        "event match: " + "; ".join(c.describe() for c in logic.selector.match.conditions)
-    )
+    reasons.append("event match: " + logic.selector.describe())
+    return reasons
+
+
+# --------------------------------------------------------------------------- sequence
+
+
+def evaluate_sequence(
+    rule: Rule, logic: SequenceLogic, firsts: list[Event], thens: list[Event]
+) -> list[Detection]:
+    """Pair each ``then`` event with the latest earlier ``first`` event that has the
+    same join values and is at most ``window`` older.
+
+    One Detection per first event: if a new account is added to three privileged
+    groups, that is one detection holding four events, not three.
+    """
+    by_key: dict[tuple[str, ...], list[Event]] = defaultdict(list)
+    for event in sorted(firsts, key=lambda e: e.timestamp):
+        key = _join_key(event, [first for first, _ in logic.join])
+        if key is not None:
+            by_key[key].append(event)
+
+    detections: dict[int, Detection] = {}
+    for event in sorted(thens, key=lambda e: e.timestamp):
+        key = _join_key(event, [then for _, then in logic.join])
+        if key is None:
+            continue
+        earlier = [
+            f
+            for f in by_key.get(key, ())
+            if f is not event and timedelta(0) <= event.timestamp - f.timestamp <= logic.window
+        ]
+        if not earlier:
+            continue
+        first = earlier[-1]  # the most recent matching first event
+        detection = detections.get(id(first))
+        if detection is None:
+            detection = Detection(rule=rule, events=[first])
+            detections[id(first)] = detection
+        detection.events.append(event)
+
+    found = list(detections.values())
+    for detection in found:
+        detection.reasons = _sequence_reasons(detection, logic)
+        first = detection.events[0]
+        detection.group = {
+            name: value for name, _ in logic.join if (value := first.get(name)) is not None
+        }
+    return found
+
+
+def _join_key(event: Event, fields: list[str]) -> tuple[str, ...] | None:
+    return _group_key(event, tuple(fields))
+
+
+def _sequence_reasons(detection: Detection, logic: SequenceLogic) -> list[str]:
+    first, *thens = detection.events
+    links = ", ".join(f"{a} -> {b}" for a, b in logic.join)
+    value = ", ".join(v for a, _ in logic.join if (v := first.get(a)) is not None)
+    first_reasons = logic.first.test(first) or []
+    reasons = [
+        f"first: event {first.event_id} at {first.timestamp:%H:%M:%S} ({'; '.join(first_reasons)})",
+    ]
+    for then in thens:
+        then_reasons = logic.then.test(then) or []
+        gap = _fmt(then.timestamp - first.timestamp)
+        reasons.append(f"then: event {then.event_id} {gap} later ({'; '.join(then_reasons)})")
+    reasons.append(f"linked by {links} = {value}")
+    reasons.append(f"window: {_fmt(logic.window)}")
     return reasons
 
 

@@ -1,0 +1,32 @@
+id: dcsync
+title: DCSync (directory replication requested by a non-DC account)
+description: >
+  An account requested Active Directory replication rights (4662 with the
+  DS-Replication-Get-Changes / Get-Changes-All / Get-Changes-In-Filtered-Set
+  GUIDs). Domain controllers do this all the time, but when a user account does
+  it, it is usually Mimikatz lsadump::dcsync or Impacket secretsdump pulling
+  password hashes, including krbtgt, from a DC. Computer accounts ($) are
+  excluded because they are normally the DCs themselves. Requires "Audit
+  Directory Service Access" on the DC.
+severity: critical
+attack:
+  - technique: T1003.006
+    name: "OS Credential Dumping: DCSync"
+    tactic: credential-access
+logic:
+  type: single
+  match:
+    channel: Security
+    event_id: 4662
+    Properties|contains:
+      - 1131f6aa-9c07-11d1-f79f-00c04fc2dcd2   # DS-Replication-Get-Changes
+      - 1131f6ad-9c07-11d1-f79f-00c04fc2dcd2   # DS-Replication-Get-Changes-All
+      - 89e95b76-444d-4c62-991a-0facbeda640c   # DS-Replication-Get-Changes-In-Filtered-Set
+  exclude:
+    - subject_user|endswith: "$"
+false_positives:
+  - Azure AD / Entra Connect sync account (usually MSOL_... or AAD_...) replicates directory changes by design.
+  - Other legitimate replication tools and some identity products. Keep a list of accounts that are allowed to replicate.
+references:
+  - https://attack.mitre.org/techniques/T1003/006/
+  - https://learn.microsoft.com/en-us/windows/win32/adschema/r-ds-replication-get-changes-all

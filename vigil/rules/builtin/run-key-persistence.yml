@@ -1,0 +1,25 @@
+id: run-key-persistence
+title: Registry Run key set
+description: >
+  A value was written under a Run / RunOnce / RunOnceEx / RunServices key or
+  the Policies\Explorer\Run key (Sysmon event 13). Programs listed there start
+  automatically at boot or logon, which makes it one of the most common
+  persistence methods. The value written (Details) is the command that will run.
+severity: medium
+attack:
+  - technique: T1547.001
+    name: "Boot or Logon Autostart Execution: Registry Run Keys / Startup Folder"
+    tactic: [persistence, privilege-escalation]
+logic:
+  type: single
+  match:
+    channel: Microsoft-Windows-Sysmon/Operational
+    event_id: 13
+    TargetObject|re:
+      - '\\CurrentVersion\\Run(Once(Ex)?|Services(Once)?)?\\'
+      - '\\Policies\\Explorer\\Run\\'
+false_positives:
+  - Installers and updaters (OneDrive, Teams, drivers, AV) register themselves to start at logon. Check the process that wrote the value (Image) and the command in Details.
+references:
+  - https://attack.mitre.org/techniques/T1547/001/
+  - https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys

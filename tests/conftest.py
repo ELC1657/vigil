@@ -60,6 +60,7 @@ def make_record(
     seconds: float = 0,
     computer: str = "DC01.corp.local",
     record_id: int = 1,
+    provider: str = "Test-Provider",
     **event_data: Any,
 ) -> dict[str, Any]:
     """Build an evtx-shaped record. ``seconds`` is an offset from a fixed base time."""
@@ -67,7 +68,7 @@ def make_record(
     return {
         "Event": {
             "System": {
-                "Provider": {"#attributes": {"Name": "Test-Provider"}},
+                "Provider": {"#attributes": {"Name": provider}},
                 "EventID": event_id,
                 "TimeCreated": {
                     "#attributes": {"SystemTime": ts.isoformat().replace("+00:00", "Z")}
@@ -82,8 +83,12 @@ def make_record(
 
 
 def make_event(
-    event_id: int, channel: str = "Security", seconds: float = 0, **event_data: Any
+    event_id: int,
+    channel: str = "Security",
+    seconds: float = 0,
+    provider: str = "Test-Provider",
+    **event_data: Any,
 ) -> Event:
     """A normalised Event built through the real normaliser, so tests use real field mapping."""
-    record = make_record(event_id, channel, seconds, **event_data)
+    record = make_record(event_id, channel, seconds, provider=provider, **event_data)
     return normalise(record, source_file="test.evtx", keep_raw=True)

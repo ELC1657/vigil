@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -128,3 +129,34 @@ def test_broken_custom_rule_stops_the_scan(tmp_path: Path):
 
 def test_no_builtin_without_rules_exits_2():
     assert runner.invoke(app, ["rules", "--no-builtin"]).exit_code == 2
+
+
+def test_scan_prints_top_and_notable_event_tables(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    (tmp_path / "dc.evtx").write_bytes(b"")
+    records = [
+        *_spray_records(),
+        as_item(load_fixture("security_1102_cleared"), 50),
+        as_item(load_fixture("sysmon_1_process"), 51),
+    ]
+    monkeypatch.setattr(reader_mod, "_open", lambda _p: FakeParser(records))
+    result = runner.invoke(app, ["scan", str(tmp_path), "--top", "1"], terminal_width=200)
+    assert result.exit_code == 0, result.output
+    out = result.output
+
+    assert "Top event IDs" in out
+    assert "Notable events" in out
+    # --top 1 keeps only the most common ID (4625 x6) in the top table, but the
+    # notable table still lists the single 1102 with its meaning.
+    top_section = out[out.index("Top event IDs") : out.index("Notable events")]
+    assert "4625" in top_section and "1102" not in top_section
+    notable_section = out[out.index("Notable events") :]
+    assert "Security audit log was cleared" in notable_section
+    assert "Failed logon" in notable_section
+    assert "Sysmon" not in notable_section.split("detections")[0]  # Sysmon 1 is not notable
+    # order: channels, hosts, top IDs, notable, detections (matched as whole title lines,
+    # because "Channels" and "Hosts" also appear as rows in the overview)
+    lines = [line.strip() for line in out.splitlines()]
+    titles = ["Channels", "Hosts", "Top event IDs", "Notable events"]
+    positions = [lines.index(t) for t in titles]
+    positions.append(next(i for i, line in enumerate(lines) if re.match(r"\d+ detections", line)))
+    assert positions == sorted(positions)

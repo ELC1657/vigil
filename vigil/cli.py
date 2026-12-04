@@ -16,6 +16,7 @@ from rich.table import Table
 from vigil import __version__
 from vigil.models import Detection, Severity
 from vigil.parsing import FileStats, find_evtx_files
+from vigil.parsing.notable import NOTABLE_EVENTS
 from vigil.rules import BUILTIN_DIR, Rule, load_rules
 from vigil.scan import ScanResult, run_scan
 
@@ -181,9 +182,6 @@ def _print_summary(result: ScanResult, top: int) -> None:
     console.print(overview)
     console.print()
 
-    console.print(_counter_table("Channels", "Channel", summary.channels.most_common(top)))
-    console.print(_counter_table("Hosts", "Computer", summary.hosts.most_common(top)))
-
     if failed:
         bad = Table(title="Skipped files", title_justify="left", title_style="yellow")
         bad.add_column("File")
@@ -191,6 +189,31 @@ def _print_summary(result: ScanResult, top: int) -> None:
         for f in failed:
             bad.add_row(str(f.path), f.error or "")
         console.print(bad)
+
+    console.print(_counter_table("Channels", "Channel", summary.channels.most_common(top)))
+    console.print(_counter_table("Hosts", "Computer", summary.hosts.most_common(top)))
+
+    ids = Table(title="Top event IDs", title_justify="left")
+    ids.add_column("Event ID", justify="right", style="cyan")
+    ids.add_column("Channel")
+    ids.add_column("Count", justify="right")
+    for (channel, event_id), count in summary.event_ids.most_common(top):
+        ids.add_row(str(event_id), channel or "[dim](no channel)[/]", f"{count:,}")
+    console.print(ids)
+
+    notable = Table(title="Notable events", title_justify="left")
+    notable.add_column("Event ID", justify="right", style="cyan")
+    notable.add_column("Channel")
+    notable.add_column("Meaning")
+    notable.add_column("Count", justify="right")
+    for (channel, event_id), meaning in NOTABLE_EVENTS.items():
+        count = summary.event_ids.get((channel, event_id), 0)
+        if count:
+            notable.add_row(str(event_id), channel, meaning, f"{count:,}")
+    if notable.row_count:
+        console.print(notable)
+    else:
+        console.print("[dim]Notable events: none of the tracked event IDs are present[/]")
 
 
 def _print_detections(detections: list[Detection], rule_count: int, floor: Severity) -> None:

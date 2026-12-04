@@ -4,9 +4,10 @@ An offline Windows attack-log hunter. Load `.evtx` files, run detection rules ov
 them, map every hit to MITRE ATT&CK, group related hits into incidents and explore
 them in a terminal UI: a small SIEM for log files on disk.
 
-> **Status: work in progress.** EVTX parsing, the rule engine and the first
-> detection rules are done. Incidents, the TUI and reports are next; the full
-> README (architecture, screenshots, limitations) comes with them.
+> **Status: work in progress.** EVTX parsing, the rule engine, 16 built-in rules
+> and their validation against public attack samples are done. Incidents, the
+> TUI and reports are next; the full README (architecture, screenshots,
+> limitations) comes with them.
 
 ## Install
 
@@ -26,7 +27,13 @@ vigil scan samples/EVTX-ATTACK-SAMPLES        # parse, detect, summarise
 vigil scan samples/ -s high --json out.json   # only high/critical, also as JSON
 vigil rules                                   # list loaded rules
 pytest                                        # tests (most run without the samples)
+python scripts/validate_samples.py --check    # rebuild docs/VALIDATION.md
 ```
+
+`vigil scan` prints an overview, the channels and hosts seen, the most common
+event IDs, a **notable events** table (event IDs such as 1102, 4720, 7045 or
+Sysmon 10 that are always listed when present, whatever their count) and the
+detections.
 
 ## Test data
 
@@ -82,6 +89,19 @@ or any raw EventData name from the event itself (`TicketEncryptionType`,
 `field|endswith`, `field|re` (regular expression), `field|exists: true/false`.
 A list of values means "any of these". All comparisons are case-insensitive.
 
+`match` can also be a **list of blocks**; the event matches if any one block
+matches. Use it when the same thing is logged in different shapes:
+
+```yaml
+  match:
+    - channel: System
+      event_id: 7045
+      ImagePath|contains: [cmd.exe, "%comspec%"]
+    - channel: Security
+      event_id: 4697
+      ServiceFileName|contains: [cmd.exe, "%comspec%"]
+```
+
 **Threshold rules** fire when enough matching events share a key within a time window:
 
 ```yaml
@@ -96,21 +116,63 @@ logic:
 ```
 
 A burst that keeps going is reported as one detection, not one per extra event.
+
+**Sequence rules** fire when one event is followed by another for the same
+entity within a window. `join` maps a field of the first event to a field of the
+second, because Windows names the same thing differently in related events:
+
+```yaml
+logic:
+  type: sequence
+  first:
+    match: {channel: Security, event_id: 4720}         # account created
+  then:
+    match: {channel: Security, event_id: [4728, 4732, 4756], TargetSid: S-1-5-32-544}
+  join:
+    TargetSid: MemberSid                               # the new account is the member added
+  window: 24h
+```
+
+Events are sorted by time before threshold and sequence rules are evaluated, so
+files from several hosts can be loaded in any order.
 Rule files are validated strictly: an unknown key, bad modifier or invalid regex
 stops the scan with the file name and the problem, rather than silently disabling
 the rule. Run `vigil rules --rules my-rules/` to check your own rules.
 
 ## Built-in rules
 
-| Rule | ATT&CK | Severity | Logic |
+| Rule | ATT&CK | Severity | What it looks for |
 |---|---|---|---|
 | `password-spraying` | T1110.003 | high | ≥5 distinct accounts failing from one IP in 5 min (4625, 4771, failed 4768) |
 | `brute-force-single-account` | T1110.001 | medium | ≥10 failures for one account from one IP in 5 min |
 | `kerberoasting-rc4` | T1558.003 | high | 4769 with RC4 (0x17), excluding krbtgt and computer accounts |
 | `asrep-roasting` | T1558.004 | high | 4768 with pre-authentication type 0 |
 | `pass-the-hash-seclogo` | T1550.002 | medium | 4624 logon type 9 via seclogo (also matches `runas /netonly`) |
+| `account-created-added-to-privileged-group` | T1136, T1098 | high | 4720, then the same SID added to a privileged group within 24 h (sequence) |
+| `privileged-group-member-added` | T1098 | medium | 4728/4732/4756 into Administrators, Domain Admins, Backup Operators, ... |
+| `event-log-cleared` | T1070.001 | low | Security 1102 or System 104 (low alone; context raises it) |
+| `scheduled-task-created` | T1053.005 | low | 4698 |
+| `service-installed` | T1543.003 | low | 7045 or 4697 |
+| `service-installed-suspicious-command` | T1543.003, T1569.002 | high | New service running cmd, PowerShell, a LOLBin, a named pipe or a user-writable path |
+| `suspicious-powershell-scriptblock` | T1059.001 | medium | 4104 with IEX, downloads, Base64/Gzip loaders, MiniDumpWriteDump, AMSI bypass, obfuscation |
+| `lsass-memory-access` | T1003.001 | high | Sysmon 10 on lsass.exe with memory-read access rights, system processes excluded by path |
+| `dcsync` | T1003.006 | critical | 4662 with directory-replication GUIDs by a non-computer account |
+| `office-spawning-shell` | T1566.001, T1204.002 | high | Office app starting a shell or LOLBin (Sysmon 1 or 4688) |
+| `run-key-persistence` | T1547.001 | medium | Sysmon 13 on Run / RunOnce / RunOnceEx / Policies\Explorer\Run |
 
-More rules (log clearing, persistence, PowerShell, LSASS access, DCSync, ...) are in progress.
+"Low" rules record activity that is normal on its own but meaningful next to
+other detections; the incident view (in progress) is where they are weighed.
+
+## Validation
+
+Every rule has unit tests with events that must and must not match. The rules
+are also run against EVTX-ATTACK-SAMPLES and compared with a hand-reviewed list
+of what each rule should and should not fire on:
+[docs/VALIDATION.md](docs/VALIDATION.md) shows, per rule, the files it fires on,
+the samples where it should fire but doesn't and why, and the known false
+positives. In short: 12 of 16 rules fire on the samples; the other four
+(Kerberoasting, AS-REP roasting, single-account brute force, new admin account)
+have no matching events in the dataset and are covered by unit tests only.
 
 ## License
 

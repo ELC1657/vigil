@@ -99,7 +99,7 @@ def test_valid_threshold_rule():
             {"attack": [{"technique": "T1110", "name": "x", "tactic": "hacking"}]},
             "not an ATT&CK tactic",
         ),
-        ({"logic__type": "sequence"}, "must be 'single' or 'threshold'"),
+        ({"logic__type": "chain"}, "must be one of: single, threshold, sequence"),
         ({"logic__match": {}}, "at least one condition"),
         ({"logic__match": {"CommandLine|has": "x"}}, "unknown modifier"),
         ({"logic__match": {"bad field": "x"}}, "not a valid field name"),
@@ -174,3 +174,41 @@ def test_load_rule_file_error_names_the_file(tmp_path: Path):
     path.write_text("id: x\n")
     with pytest.raises(RuleError, match=r"x\.yml: missing required key"):
         load_rule_file(path)
+
+
+SEQUENCE = {
+    **VALID,
+    "logic": {
+        "type": "sequence",
+        "first": {"match": {"event_id": "4720"}},
+        "then": {"match": {"event_id": ["4728", "4732"]}, "exclude": [{"MemberSid": "S-1-5-18"}]},
+        "join": {"TargetSid": "MemberSid"},
+        "window": "1h",
+    },
+}
+
+
+def test_valid_sequence_rule():
+    from vigil.rules import SequenceLogic
+
+    rule = parse_rule(SEQUENCE)
+    assert rule.kind == "sequence"
+    assert isinstance(rule.logic, SequenceLogic)
+    assert rule.logic.join == (("TargetSid", "MemberSid"),)
+    assert rule.logic.window == timedelta(hours=1)
+    assert len(rule.logic.then.exclude) == 1
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"logic__join": DELETE}, "logic.join is required for sequence rules"),
+        ({"logic__join": {}}, "at least one"),
+        ({"logic__then": {"event_id": "4728"}}, "unknown key"),  # forgot the match: level
+        ({"logic__first": {"exclude": [{"x": "y"}]}}, "logic.first.match is required"),
+        ({"logic__match": {"event_id": "1"}}, "unknown key"),  # single-rule key on a sequence
+    ],
+)
+def test_invalid_sequence_rules(changes, message):
+    with pytest.raises(RuleError, match=message):
+        parse_rule(with_changes(SEQUENCE, **changes))
