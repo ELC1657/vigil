@@ -5,6 +5,7 @@ from vigil.incidents.grouping import (
     DEFAULT_SESSION_WINDOW,
     DEFAULT_WINDOW,
     ESCALATE_AT,
+    MIN_RULES,
     build_incidents,
 )
 
@@ -12,6 +13,7 @@ __all__ = [
     "DEFAULT_SESSION_WINDOW",
     "DEFAULT_WINDOW",
     "ESCALATE_AT",
+    "MIN_RULES",
     "Entity",
     "build_incidents",
     "entities",

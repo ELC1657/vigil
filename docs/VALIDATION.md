@@ -15,6 +15,8 @@ about. *Reviewed* means the hit was looked at and is something else (a false
 positive, or a related malicious action). *Should fire but doesn't* lists
 files that record the technique without the rule firing, with the reason.
 *Correctly silent* lists files that look related but where not firing is right.
+*Detections* counts rows as `vigil scan` shows them: repeats of a rule on the
+same host for the same accounts are one row (see `occurrences` in the JSON).
 
 ## Summary
 
@@ -36,6 +38,27 @@ files that record the technique without the rule firing, with the reason.
 | [`service-installed`](#service-installed) | T1543.003 | low | 1 | 1/1 | 0 | 6 |
 | [`service-installed-suspicious-command`](#service-installed-suspicious-command) | T1543.003, T1569.002 | high | 2 | 2/2 | 0 | 0 |
 | [`suspicious-powershell-scriptblock`](#suspicious-powershell-scriptblock) | T1059.001 | medium | 3 | 3/3 | 0 | 4 |
+
+## Incidents
+
+8 incidents (2 or more different rules linked by host, account, IP
+or logon session within 1h), from the default `vigil scan` settings.
+
+Each sample file is a separate recording, so an incident spanning several files
+joins recordings that happened to be made on the same lab machine within an hour.
+Linked by the host alone: INC-001, INC-006, INC-007. That is the
+over-grouping the README's Limitations section describes for busy servers.
+
+| Incident | Severity | Hosts | Story | Linked by | Sample files |
+|---|---|---|---|---|---|
+| INC-001 | high (highest detection) | PC04 | lsass-memory-access → event-log-cleared | host PC04 (1 link) | `net_share_drive_5142.evtx`, `sysmon_10_11_lsass_memdump.evtx`, `sysmon_10_lsass_mimikatz_sekurlsa_logonpasswords.evtx` |
+| INC-002 | medium (highest detection) | PC01 | event-log-cleared → pass-the-hash-seclogo | account user01 (1 link); host PC01 (1 link) | `LM_4624_mimikatz_sekurlsa_pth_source_machine.evtx`, `LM_WMIC_4648_rpcss.evtx` |
+| INC-003 | low (highest detection), raised to medium: 3 tactics (defense-evasion, execution, persistence) | WIN-77LTAPHIQ1R | event-log-cleared → scheduled-task-created → service-installed | host WIN-77LTAPHIQ1R (2 links); account Administrator (1 link) | `LM_Remote_Service02_7045.evtx`, `LM_ScheduledTask_ATSVC_target_host.evtx`, `dicovery_4661_net_group_domain_admins_target.evtx`, `temp_scheduled_task_4698_4699.evtx` |
+| INC-004 | critical (highest detection) | DC1 | dcsync → event-log-cleared | account administrator (1 link); host DC1 (1 link) | `CA_DCSync_4662.evtx`, `persistence_security_dcshadow_4742.evtx` |
+| INC-005 | high (highest detection), raised to critical: 3 tactics (defense-evasion, lateral-movement, credential-access) | IEWIN7 | event-log-cleared → pass-the-hash-seclogo → lsass-memory-access | host IEWIN7 (2 links); account IEUser (1 link) | `security_4624_4673_token_manip.evtx`, `sysmon_20_21_1_CommandLineEventConsumer.evtx` |
+| INC-006 | high (highest detection) | MSEDGEWIN10 | run-key-persistence → lsass-memory-access | host MSEDGEWIN10 (1 link) | `PanacheSysmon_vs_AtomicRedTeam01.evtx` |
+| INC-007 | high (highest detection) | 01566s-win16-ir | event-log-cleared → password-spraying | host 01566s-win16-ir (1 link) | `kerberos_pwd_spray_4771.evtx` |
+| INC-008 | high (highest detection) | MSEDGEWIN10 | pass-the-hash-seclogo → lsass-memory-access | account IEUser (1 link); host MSEDGEWIN10 (1 link) | `tutto_malseclogon.evtx` |
 
 ## account-created-added-to-privileged-group
 
@@ -149,14 +172,14 @@ Does not fire on any sample.
 
 | Sample file | Detections | Verdict |
 |---|---:|---|
-| `babyshark_mimikatz_powershell.evtx` | 2 | expected: Mimikatz loaded in PowerShell, 0x1010. |
+| `babyshark_mimikatz_powershell.evtx` | 1 | expected: Mimikatz loaded in PowerShell, 0x1010. |
 | `CA_sysmon_hashdump_cmd_meterpreter.evtx` | 1 | expected: Meterpreter hashdump, 0x1f1fff. |
 | `DE_BYOV_Zam64_CA_Memdump_sysmon_7_10.evtx` | 1 | expected: PPL killed with a vulnerable driver, then LSASS dumped, 0x1fffff. |
 | `PanacheSysmon_vs_AtomicRedTeam01.evtx` | 1 | expected: Atomic Red Team credential dumping test, PowerShell 0x1010. |
-| `sysmon_10_11_lsass_memdump.evtx` | 2 | expected: procdump.exe and Task Manager dump, 0x1fffff. |
-| `sysmon_10_11_outlfank_dumpert_and_andrewspecial_memdump.evtx` | 3 | expected: Dumpert, AndrewSpecial and rundll32, 0x1fffff. |
+| `sysmon_10_11_lsass_memdump.evtx` | 1 | expected: procdump.exe and Task Manager dump, 0x1fffff. |
+| `sysmon_10_11_outlfank_dumpert_and_andrewspecial_memdump.evtx` | 1 | expected: Dumpert, AndrewSpecial and rundll32, 0x1fffff. |
 | `sysmon_10_lsass_mimikatz_sekurlsa_logonpasswords.evtx` | 1 | expected: mimikatz.exe, 0x1010. |
-| `sysmon_2x10_lsass_with_different_pid_RtlCreateProcessReflection.evtx` | 2 | expected: procdump with process reflection, 0x1fffff. |
+| `sysmon_2x10_lsass_with_different_pid_RtlCreateProcessReflection.evtx` | 1 | expected: procdump with process reflection, 0x1fffff. |
 | `sysmon_3_10_Invoke-Mimikatz_hosted_Github.evtx` | 1 | expected: Invoke-Mimikatz in PowerShell, 0x143a. |
 | `tutto_malseclogon.evtx` | 1 | expected: MalSeclogon getting an LSASS handle through seclogon, 0x1410. |
 | `discovery_meterpreter_ps_cmd_process_listing_sysmon_10.evtx` | 1 | reviewed: False positive for credential theft: Meterpreter's "ps" opens every process, LSASS included, with 0x1410 (query + read) to list them. Malicious, but discovery. |
@@ -186,7 +209,7 @@ Does not fire on any sample.
 
 | Sample file | Detections | Verdict |
 |---|---:|---|
-| `sideloading_uacbypass_rundll32_injection_c2.evtx` | 2 | expected: WINWORD.EXE starts cmd.exe and rundll32.exe. |
+| `sideloading_uacbypass_rundll32_injection_c2.evtx` | 1 | expected: WINWORD.EXE starts cmd.exe and rundll32.exe. |
 
 **Should fire but doesn't**
 
@@ -257,7 +280,7 @@ Does not fire on any sample.
 | `DE_timestomp_and_dll_sideloading_and_RunPersist.evtx` | 1 | expected: Run value 360v written by the sideloaded binary. |
 | `evasion_persis_hidden_run_keyvalue_sysmon_13.evtx` | 1 | expected: Run value with a hidden (null-prefixed) name. |
 | `lm_remote_registry_sysmon_1_13_3.evtx` | 1 | expected: Run value SUpdate written remotely through the Remote Registry service. |
-| `PanacheSysmon_vs_AtomicRedTeam01.evtx` | 2 | expected: Atomic Red Team Run, RunOnce and RunOnceEx tests. |
+| `PanacheSysmon_vs_AtomicRedTeam01.evtx` | 1 | expected: Atomic Red Team Run, RunOnce and RunOnceEx tests. |
 | `sideloading_injection_persistence_run_key.evtx` | 1 | expected: Run value Tendyron. |
 | `wmi_remote_registry_sysmon.evtx` | 1 | expected: Run value wmipers written remotely through WMI. |
 
@@ -333,7 +356,7 @@ Does not fire on any sample.
 
 | Sample file | Detections | Verdict |
 |---|---:|---|
-| `LM_Remote_Service02_7045.evtx` | 2 | expected: Services spoolfool and spoolsv run "cmd.exe". |
+| `LM_Remote_Service02_7045.evtx` | 1 | expected: Services spoolfool and spoolsv run "cmd.exe". |
 | `System_7045_namedpipe_privesc.evtx` | 1 | expected: Service runs "%COMSPEC% /c ... > \\.\pipe\WinPwnagePipe". |
 
 ## suspicious-powershell-scriptblock

@@ -11,6 +11,11 @@ Run in this order by Engine.finish():
              detection (Mimikatz asking for three replication rights in the same
              second is one DCSync, not three).
 3. describe  Fill in each detection's one-line ``details`` evidence.
+
+group_repeats runs later, in the scan pipeline, because it uses the incident
+window: hits of one rule on the same host for the same accounts (or the same
+threshold group) that keep recurring are one row with an occurrence count, so a
+rule firing ten times is not mistaken for ten findings, or for an incident.
 """
 
 from __future__ import annotations
@@ -77,6 +82,53 @@ def describe(detection: Detection) -> str:
     values = _unique(render(template, e) for e in detection.events)
     shown = "; ".join(values[:3])
     return shown + (f" (+{len(values) - 3} more)" if len(values) > 3 else "")
+
+
+def group_repeats(detections: list[Detection], window: timedelta) -> list[Detection]:
+    """Group repeats of one rule on one host/account, each within ``window`` of the last."""
+    grouped: list[Detection] = []
+    open_: dict[tuple[str, ...], Detection] = {}
+    details: dict[int, list[str]] = {}
+    for detection in sorted(detections, key=lambda d: (d.first_seen, d.rule.id)):
+        key = _repeat_key(detection)
+        current = open_.get(key)
+        if current is not None and detection.first_seen - current.last_seen <= window:
+            current.events.extend(detection.events)
+            current.occurrences += detection.occurrences
+            current.also_seen_in = sorted({*current.also_seen_in, *detection.also_seen_in})
+            details[id(current)].append(detection.details)
+            continue
+        open_[key] = detection
+        details[id(detection)] = [detection.details]
+        grouped.append(detection)
+    for detection in grouped:
+        if detection.occurrences > 1:
+            values = _unique(details[id(detection)])
+            detection.details = "; ".join(values[:3]) + (
+                f" (+{len(values) - 3} more)" if len(values) > 3 else ""
+            )
+            detection.reasons.append(
+                f"{detection.occurrences} separate hits of this rule on the same host for the "
+                f"same accounts, each within {_span(window)} of the previous one, grouped"
+            )
+    return grouped
+
+
+def _repeat_key(detection: Detection) -> tuple[str, ...]:
+    hosts = ",".join(sorted({h.split(".")[0].lower() for h in detection.hosts}))
+    if detection.group:  # threshold rules: the same source IP / account again
+        who = ",".join(f"{k}={v.lower()}" for k, v in sorted(detection.group.items()))
+    else:
+        who = ",".join(sorted(u.lower() for u in detection.users))
+    return (detection.rule.id, hosts, who)
+
+
+def _span(window: timedelta) -> str:
+    seconds = int(window.total_seconds())
+    for unit, size in (("d", 86400), ("h", 3600), ("m", 60)):
+        if seconds % size == 0:
+            return f"{seconds // size}{unit}"
+    return f"{seconds}s"
 
 
 def _merge_key(detection: Detection) -> tuple[str, ...]:

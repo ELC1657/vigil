@@ -218,7 +218,10 @@ def test_incidents_table_timeline_and_json(monkeypatch: pytest.MonkeyPatch, tmp_
     out = tmp_path / "out.json"
     result = runner.invoke(app, ["scan", str(tmp_path), "--timelines", "--json", str(out)])
     assert result.exit_code == 0, result.output
-    assert "1 incidents (detections linked within 1h; 0 standalone" in result.output
+    assert (
+        "1 incidents (2+ different rules linked within 1h; 0 detections stand alone)"
+        in result.output
+    )
     assert "password-spraying -> event-log-cleared" in result.output
     assert "INC-001 timeline: high (highest detection)" in result.output
     assert "linked by: host DC01 (1 link)" in result.output
@@ -242,7 +245,7 @@ def test_incident_window_option(monkeypatch: pytest.MonkeyPatch, tmp_path: Path)
     monkeypatch.setattr(reader_mod, "_open", lambda _p: FakeParser(_spray_then_log_clear()))
     result = runner.invoke(app, ["scan", str(tmp_path), "--incident-window", "2m"])
     assert result.exit_code == 0, result.output
-    assert "No incidents (no related detections within 2m)" in result.output
+    assert "No incidents (no two different rules linked within 2m)" in result.output
 
 
 def test_min_severity_also_filters_incidents(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
@@ -260,3 +263,33 @@ def test_min_severity_also_filters_incidents(monkeypatch: pytest.MonkeyPatch, tm
 
 def test_bad_incident_window_exits_2(tmp_path: Path):
     assert runner.invoke(app, ["scan", str(tmp_path), "--incident-window", "soon"]).exit_code == 2
+
+
+def test_repeated_rule_is_one_row_with_hits_and_last_seen(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    clears = [
+        as_item(
+            make_record(
+                1102,
+                seconds=minutes * 60,
+                provider="Microsoft-Windows-Eventlog",
+                SubjectUserName="admin",
+                SubjectDomainName="CORP",
+            ),
+            minutes,
+        )
+        for minutes in (0, 10, 25)
+    ]
+    (tmp_path / "dc.evtx").write_bytes(b"")
+    monkeypatch.setattr(reader_mod, "_open", lambda _p: FakeParser(clears))
+    monkeypatch.setattr(cli_mod, "console", Console(width=250))
+    out = tmp_path / "out.json"
+    result = runner.invoke(app, ["scan", str(tmp_path), "--json", str(out)])
+    assert result.exit_code == 0, result.output
+    assert "1 detections" in result.output
+    assert "09:25:00" in result.output  # last seen
+    assert "No incidents" in result.output  # one rule repeating is not an incident
+    [detection] = json.loads(out.read_text())["detections"]
+    assert detection["occurrences"] == 3
+    assert detection["last_seen"] == "2024-03-10T09:25:00+00:00"

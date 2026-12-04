@@ -10,6 +10,11 @@ Logon sessions link with a longer window (``session_window``): events carrying
 the same logon ID on the same host are one interactive or network session, which
 can legitimately last hours. That is the strongest kind of link.
 
+An incident needs at least MIN_RULES different rules. One rule firing again and
+again is a repeat, not a story; the scan pipeline has already grouped repeats into
+one detection row (see engine.postprocess.group_repeats), and a group of
+detections that are all the same rule is not returned as an incident.
+
 Severity: the highest detection severity, raised one level (up to critical) when
 the incident covers ESCALATE_AT or more different primary tactics, i.e. it looks
 like several stages of an attack rather than one action.
@@ -26,6 +31,7 @@ from vigil.models import Detection, Incident, Severity
 DEFAULT_WINDOW = timedelta(hours=1)
 DEFAULT_SESSION_WINDOW = timedelta(hours=12)
 ESCALATE_AT = 3
+MIN_RULES = 2
 
 
 class _UnionFind:
@@ -49,6 +55,7 @@ def build_incidents(
     window: timedelta = DEFAULT_WINDOW,
     session_window: timedelta = DEFAULT_SESSION_WINDOW,
 ) -> list[Incident]:
+    """Incidents of related detections, oldest first. Detections left out stand alone."""
     ordered = sorted(detections, key=lambda d: (d.first_seen, d.rule.id))
     groups = _UnionFind(len(ordered))
     # entity -> (index of the detection that last used it, latest end time seen for it)
@@ -78,6 +85,7 @@ def build_incidents(
     incidents = [
         _make_incident([ordered[i] for i in indexes], link_labels[root])
         for root, indexes in members.items()
+        if len({ordered[i].rule.id for i in indexes}) >= MIN_RULES
     ]
     incidents.sort(key=lambda inc: inc.first_seen)
     for number, incident in enumerate(incidents, start=1):

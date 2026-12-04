@@ -136,6 +136,8 @@ def render(v: Validation) -> str:
         "positive, or a related malicious action). *Should fire but doesn't* lists",
         "files that record the technique without the rule firing, with the reason.",
         "*Correctly silent* lists files that look related but where not firing is right.",
+        "*Detections* counts rows as `vigil scan` shows them: repeats of a rule on the",
+        "same host for the same accounts are one row (see `occurrences` in the JSON).",
         "",
     ]
     if v.problems:
@@ -156,6 +158,8 @@ def render(v: Validation) -> str:
             f"| {sum(1 for n in r.fired if n in r.reviewed)} | {len(r.known_misses)} |"
         )
     lines.append("")
+
+    lines += _incident_section(v)
 
     for r in v.results:
         lines += [f"## {r.rule.id}", "", f"**{r.rule.title}**", ""]
@@ -191,6 +195,40 @@ def render(v: Validation) -> str:
                 lines.append(f"| `{name}` | {_flat(why)} |")
             lines.append("")
     return "\n".join(lines)
+
+
+def _incident_section(v: Validation) -> list[str]:
+    """Incidents found across the samples. The files were recorded separately, so an
+    incident here means detections from one recording that tell a multi-step story."""
+    incidents = v.scan.incidents
+    host_only = [i.id for i in incidents if all(link.startswith("host ") for link in i.links)]
+    lines = [
+        "## Incidents",
+        "",
+        f"{len(incidents)} incidents (2 or more different rules linked by host, account, IP",
+        "or logon session within 1h), from the default `vigil scan` settings.",
+        "",
+        "Each sample file is a separate recording, so an incident spanning several files",
+        "joins recordings that happened to be made on the same lab machine within an hour.",
+        f"Linked by the host alone: {', '.join(host_only) or 'none'}. That is the",
+        "over-grouping the README's Limitations section describes for busy servers.",
+        "",
+    ]
+    if not incidents:
+        return lines
+    lines += [
+        "| Incident | Severity | Hosts | Story | Linked by | Sample files |",
+        "|---|---|---|---|---|---|",
+    ]
+    for incident in incidents:
+        story = " → ".join(dict.fromkeys(d.rule.id for d in incident.detections))
+        files = sorted({Path(e.source_file).name for d in incident.detections for e in d.events})
+        lines.append(
+            f"| {incident.id} | {_flat(incident.severity_reason)} "
+            f"| {', '.join(h.split('.')[0] for h in incident.hosts)} | {story} "
+            f"| {_flat('; '.join(incident.links))} | {', '.join(f'`{f}`' for f in files)} |"
+        )
+    return [*lines, ""]
 
 
 def _flat(text: str) -> str:

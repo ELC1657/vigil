@@ -1,4 +1,4 @@
-"""Headless command line: `vigil scan` and `vigil rules`; `report` and `tui` come later."""
+"""Command line: `vigil scan` and `vigil rules` (headless) and `vigil tui`; `report` comes later."""
 
 from __future__ import annotations
 
@@ -133,7 +133,9 @@ def scan(
     incidents = result.incidents_at_least(floor)
     _print_summary(result, top)
     _print_detections(shown, len(loaded), floor)
-    _print_incidents(incidents, floor, incident_window)
+    in_incident = {id(d) for i in result.incidents for d in i.detections}
+    standalone = sum(1 for d in shown if id(d) not in in_incident)
+    _print_incidents(incidents, standalone, floor, incident_window)
     if timelines:
         for incident in incidents:
             _print_timeline(incident)
@@ -142,6 +144,33 @@ def scan(
         payload = _result_dict(result, shown, incidents, top)
         json_out.write_text(json.dumps(payload, indent=2))
         err_console.print(f"[green]wrote[/] {json_out}")
+
+
+@app.command()
+def tui(
+    path: Annotated[
+        Path | None, typer.Argument(help="An .evtx file or folder to load straight away.")
+    ] = None,
+    rules: RulesOption = None,
+    no_builtin: NoBuiltinOption = False,
+    incident_window: Annotated[
+        str,
+        typer.Option(
+            "--incident-window",
+            help="Max gap between related detections in one incident, e.g. 30m, 1h, 1d.",
+        ),
+    ] = "1h",
+) -> None:
+    """Open the interactive terminal UI."""
+    try:
+        window = parse_window(incident_window)
+    except RuleError as exc:
+        err_console.print(f"[red]{exc}[/]")
+        raise typer.Exit(2) from None
+    loaded = _load_rules_or_exit(rules, no_builtin)
+    from vigil.tui import VigilApp  # Textual loads only when the UI is used
+
+    VigilApp(loaded, path, incident_window=window).run()
 
 
 @app.command("rules")
@@ -251,39 +280,52 @@ def _print_detections(detections: list[Detection], rule_count: int, floor: Sever
         title_justify="left",
     )
     table.add_column("First seen (UTC)", no_wrap=True)
+    table.add_column("Last seen", no_wrap=True)
     table.add_column("Severity")
     table.add_column("Rule", style="cyan", no_wrap=True)
     table.add_column("ATT&CK", no_wrap=True)
     table.add_column("Host")
     table.add_column("Accounts")
+    table.add_column("Hits", justify="right")
     table.add_column("Events", justify="right")
     table.add_column("Details", overflow="fold")
     for d in detections:
         table.add_row(
             d.first_seen.strftime("%Y-%m-%d %H:%M:%S"),
+            _last_seen(d),
             _severity(d.severity),
             d.rule.id,
             ", ".join(t.id for t in d.rule.techniques),
             ", ".join(d.hosts),
             _short_list(d.users),
+            str(d.occurrences),
             str(len(d.events)),
             escape(short(d.details, DETAILS_WIDTH)),
         )
     console.print(table)
 
 
-def _print_incidents(incidents: list[Incident], floor: Severity, window: str) -> None:
-    """Incidents of two or more detections. A lone detection is already in the table above."""
-    grouped = [i for i in incidents if len(i.detections) > 1]
+def _last_seen(d: Detection) -> str:
+    """Blank when the detection is a single moment; time only when on the same day."""
+    if d.last_seen - d.first_seen < timedelta(seconds=1):
+        return ""
+    same_day = d.last_seen.date() == d.first_seen.date()
+    return d.last_seen.strftime("%H:%M:%S" if same_day else "%Y-%m-%d %H:%M:%S")
+
+
+def _print_incidents(
+    incidents: list[Incident], standalone: int, floor: Severity, window: str
+) -> None:
     floor_note = "" if floor is Severity.LOW else f" at {floor.label} or above"
-    if not grouped:
-        console.print(f"[green]No incidents{floor_note}[/] (no related detections within {window})")
+    if not incidents:
+        console.print(
+            f"[green]No incidents{floor_note}[/] (no two different rules linked within {window})"
+        )
         return
-    single = len(incidents) - len(grouped)
     table = Table(
         title=(
-            f"{len(grouped)} incidents{floor_note} (detections linked within {window}; "
-            f"{single} standalone detections not repeated)"
+            f"{len(incidents)} incidents{floor_note} (2+ different rules linked within {window}; "
+            f"{standalone} detections stand alone)"
         ),
         title_justify="left",
     )
@@ -295,7 +337,7 @@ def _print_incidents(incidents: list[Incident], floor: Severity, window: str) ->
     table.add_column("Accounts")
     table.add_column("Tactics", justify="right")
     table.add_column("Story", ratio=1, min_width=24)
-    for incident in grouped:
+    for incident in incidents:
         severity = _severity(incident.severity)
         if len(incident.tactics) >= ESCALATE_AT and incident.severity > max(
             d.severity for d in incident.detections
@@ -327,8 +369,6 @@ def _story(incident: Incident) -> str:
 
 
 def _print_timeline(incident: Incident) -> None:
-    if len(incident.detections) < 2:
-        return
     table = Table(
         title=f"{incident.id} timeline: {incident.severity_reason}",
         title_justify="left",
@@ -457,6 +497,7 @@ def detection_dict(d: Detection, detection_id: str | None = None) -> dict[str, A
         "users": d.users,
         "group": d.group,
         "details": d.details,
+        "occurrences": d.occurrences,
         "reasons": d.reasons,
         "also_seen_in": d.also_seen_in,
         "events": [

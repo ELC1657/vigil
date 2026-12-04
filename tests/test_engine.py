@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
 
 from tests.conftest import make_event
-from vigil.engine import Engine
+from vigil.engine import Engine, group_repeats
 from vigil.rules import parse_rule
 
 ATTACK = [{"technique": "T1110", "name": "Brute Force", "tactic": "credential-access"}]
@@ -381,3 +383,63 @@ def test_sequence_details_join_follow_ups():
     events = [created(SID, 0), added(SID, 10, "Administrators"), added(SID, 20, "Backup Operators")]
     hits = run(r, events)
     assert hits[0].details == "bob -> Administrators, Backup Operators"
+
+
+# --------------------------------------------------------------------------- repeat grouping
+
+HOUR = timedelta(hours=1)
+
+
+def test_repeats_of_one_rule_on_one_host_become_one_row():
+    r = access_rule(details="{SourceImage}")
+    hits = run(r, [lsass(DUMPER, 0), lsass(DUMPER, 600), lsass(r"C:\Tools\pd.exe", 1500)])
+    assert len(hits) == 3  # more than 60 s apart: not merged by the engine
+    [row] = group_repeats(hits, HOUR)
+    assert row.occurrences == 3
+    assert len(row.events) == 3
+    assert (row.last_seen - row.first_seen).total_seconds() == 1500
+    assert row.details == DUMPER + "; " + r"C:\Tools\pd.exe"
+    assert row.reasons[-1].startswith("3 separate hits of this rule on the same host")
+    assert "within 1h of the previous" in row.reasons[-1]
+
+
+def test_repeats_chain_but_not_across_a_gap_longer_than_the_window():
+    hits = run(access_rule(), [lsass(DUMPER, 0), lsass(DUMPER, 3000), lsass(DUMPER, 9000)])
+    rows = group_repeats(hits, HOUR)
+    assert [r.occurrences for r in rows] == [2, 1]
+
+
+def test_repeats_on_another_host_or_for_another_account_stay_separate():
+    r = rule({"match": {"event_id": "4688"}})
+    hits = run(
+        r,
+        [
+            make_event(4688, seconds=0, computer="WS01", SubjectUserName="alice"),
+            make_event(4688, seconds=600, computer="WS02", SubjectUserName="alice"),
+            make_event(4688, seconds=1200, computer="WS01", SubjectUserName="bob"),
+            make_event(4688, seconds=1800, computer="ws01.corp.local", SubjectUserName="ALICE"),
+        ],
+    )
+    rows = group_repeats(hits, HOUR)
+    assert sorted((r.hosts[0].split(".")[0].lower(), r.occurrences) for r in rows) == [
+        ("ws01", 1),
+        ("ws01", 2),
+        ("ws02", 1),
+    ]
+
+
+def test_threshold_repeats_group_by_the_threshold_key():
+    burst = [fail(u, s) for u, s in (("a", 0), ("b", 1), ("c", 2))]
+    later = [fail(u, s) for u, s in (("d", 900), ("e", 901), ("f", 902))]
+    other_ip = [fail(u, 1000 + i, ip="10.0.0.99") for i, u in enumerate("ghi")]
+    rows = group_repeats(run(spray_rule(3), burst + later + other_ip), HOUR)
+    by_ip = {r.group["source_ip"]: r.occurrences for r in rows}
+    assert by_ip == {"10.0.0.66": 2, "10.0.0.99": 1}
+
+
+def test_a_single_hit_is_left_as_it_is():
+    [hit] = run(access_rule(), [lsass(DUMPER, 0)])
+    [row] = group_repeats([hit], HOUR)
+    assert row is hit
+    assert row.occurrences == 1
+    assert not any("separate hits" in reason for reason in row.reasons)

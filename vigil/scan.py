@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
 
-from vigil.engine import Engine
+from vigil.engine import Engine, group_repeats
 from vigil.incidents import DEFAULT_WINDOW, build_incidents
 from vigil.models import Detection, Event, Incident, Severity
 from vigil.parsing import EventSummary, ParseStats, read_path
@@ -21,7 +21,7 @@ class ScanResult:
     summary: EventSummary
     detections: list[Detection]
     rules: list[Rule]
-    incidents: list[Incident] = field(default_factory=list)
+    incidents: list[Incident] = field(default_factory=list)  # 2+ different rules each
     events: list[Event] = field(default_factory=list)  # only filled when keep_events=True
 
     def at_least(self, severity: Severity) -> list[Detection]:
@@ -58,7 +58,9 @@ def run_scan(
             events.append(event)
         if on_event is not None:
             on_event(event)
-    detections = engine.finish()
+    # Repeats are grouped with the same window incidents use, so a rule that keeps
+    # firing on one host is one row, and never an incident on its own.
+    detections = group_repeats(engine.finish(), incident_window)
     return ScanResult(
         stats=stats,
         summary=summary,

@@ -145,6 +145,9 @@ class Detection:
     group: dict[str, str] = field(default_factory=dict)  # threshold group key, e.g. source_ip
     details: str = ""  # key evidence in one line, from the rule's details template
     also_seen_in: list[str] = field(default_factory=list)  # other files with the same events
+    # How many separate hits of this rule were grouped into this row: repeats on the
+    # same host for the same accounts, more than the merge window apart.
+    occurrences: int = 1
 
     @property
     def severity(self) -> Severity:

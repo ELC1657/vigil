@@ -110,11 +110,26 @@ def test_a_low_log_clear_after_a_high_detection_lands_in_a_high_incident():
     assert incidents[0].severity == Severity.HIGH
 
 
-def test_a_log_clear_on_its_own_stays_low():
+def test_a_log_clear_on_its_own_is_not_an_incident():
     clear = make_rule("log-cleared", "low", "defense-evasion")
-    [incident] = build_incidents([detection(clear, 0)])
-    assert incident.severity == Severity.LOW
-    assert incident.links == []
+    assert build_incidents([detection(clear, 0)]) == []
+
+
+# --------------------------------------------------------------------------- two rules minimum
+
+
+def test_one_rule_repeating_on_one_host_is_not_an_incident():
+    lsass = make_rule("lsass", "high", "credential-access")
+    repeats = [detection(lsass, i * 10 * MINUTE) for i in range(4)]
+    assert build_incidents(repeats) == []
+
+
+def test_repeats_join_an_incident_once_a_second_rule_is_linked():
+    lsass = make_rule("lsass", "high", "credential-access")
+    clear = make_rule("log-cleared", "low", "defense-evasion")
+    assert story(
+        detection(lsass, 0), detection(lsass, 5 * MINUTE), detection(clear, 9 * MINUTE)
+    ) == [["lsass", "lsass", "log-cleared"]]
 
 
 # --------------------------------------------------------------------------- linking
@@ -127,7 +142,7 @@ def test_same_host_within_the_window_links():
 
 def test_same_host_outside_the_window_does_not_link():
     a, b = make_rule("a"), make_rule("b")
-    assert story(detection(a, 0), detection(b, 61 * MINUTE)) == [["a"], ["b"]]
+    assert story(detection(a, 0), detection(b, 61 * MINUTE)) == []
 
 
 def test_window_counts_from_the_end_of_the_earlier_detection():
@@ -145,7 +160,7 @@ def test_window_counts_from_the_end_of_the_earlier_detection():
 def test_window_is_configurable():
     a, b = make_rule("a"), make_rule("b")
     detections = [detection(a, 0), detection(b, 90 * MINUTE)]
-    assert len(build_incidents(detections)) == 2
+    assert build_incidents(detections) == []
     assert len(build_incidents(detections, window=timedelta(hours=2))) == 1
 
 
@@ -174,10 +189,7 @@ def test_source_ip_links_detections_on_different_hosts():
 
 def test_different_hosts_with_nothing_in_common_stay_apart():
     a, b = make_rule("a"), make_rule("b")
-    assert story(detection(a, 0, computer="WS01"), detection(b, MINUTE, computer="DC01")) == [
-        ["a"],
-        ["b"],
-    ]
+    assert story(detection(a, 0, computer="WS01"), detection(b, MINUTE, computer="DC01")) == []
 
 
 def test_logon_session_links_with_the_longer_window():
@@ -192,7 +204,7 @@ def test_logon_session_must_be_on_the_same_host():
     a, b = make_rule("a"), make_rule("b")
     first = detection(a, 0, computer="WS01", SubjectLogonId="0xabc123")
     later = detection(b, 5 * HOUR, computer="WS02", SubjectLogonId="0xabc123")
-    assert len(build_incidents([first, later])) == 2
+    assert build_incidents([first, later]) == []
 
 
 # ------------------------------------------------------------------ noise that must not link
@@ -203,21 +215,21 @@ def test_noisy_accounts_do_not_link_across_hosts():
     for name in ("SYSTEM", "NETWORK SERVICE", "WS01$", "DWM-1", "-"):
         first = detection(a, 0, computer="WS01", SubjectUserName=name)
         second = detection(b, MINUTE, computer="DC01", SubjectUserName=name)
-        assert len(build_incidents([first, second])) == 2, name
+        assert build_incidents([first, second]) == [], name
 
 
 def test_system_logon_sessions_do_not_link():
     a, b = make_rule("a"), make_rule("b")
     first = detection(a, 0, SubjectLogonId="0x3e7")
     later = detection(b, 5 * HOUR, SubjectLogonId="0x3e7")
-    assert len(build_incidents([first, later])) == 2
+    assert build_incidents([first, later]) == []
 
 
 def test_loopback_addresses_do_not_link():
     a, b = make_rule("a"), make_rule("b")
     first = detection(a, 0, computer="WS01", IpAddress="127.0.0.1")
     second = detection(b, MINUTE, computer="DC01", IpAddress="127.0.0.1")
-    assert len(build_incidents([first, second])) == 2
+    assert build_incidents([first, second]) == []
 
 
 def test_a_detection_naming_many_accounts_does_not_link_by_account():
@@ -231,7 +243,7 @@ def test_a_detection_naming_many_accounts_does_not_link_by_account():
         ],
     )
     assert not any(e.kind == "account" for e in entities(many))
-    assert len(build_incidents([many, detection(other, MINUTE, SubjectUserName="user3")])) == 2
+    assert build_incidents([many, detection(other, MINUTE, SubjectUserName="user3")]) == []
 
 
 # --------------------------------------------------------------------------- severity
@@ -257,7 +269,8 @@ def test_two_tactics_do_not_raise():
 def test_one_detection_with_many_tactics_is_not_raised():
     """Only each rule's primary tactic counts: one action is not a multi-stage attack."""
     rule = make_rule("a", "medium", "privilege-escalation", "persistence", "defense-evasion")
-    [incident] = build_incidents([detection(rule, 0)])
+    other = make_rule("b", "medium", "privilege-escalation")
+    [incident] = build_incidents([detection(rule, 0), detection(other, MINUTE)])
     assert incident.tactics == ["privilege-escalation"]
     assert incident.severity == Severity.MEDIUM
 
@@ -283,11 +296,14 @@ def test_critical_is_the_ceiling():
 
 
 def test_ids_follow_time_order_and_are_deterministic():
-    a, b, c = make_rule("a"), make_rule("b"), make_rule("c")
+    a, b, c, x = make_rule("a"), make_rule("b"), make_rule("c"), make_rule("x")
     detections = [
         detection(c, 3 * HOUR, computer="WS03"),
+        detection(x, 3 * HOUR + 60, computer="WS03"),
         detection(a, 0, computer="WS01"),
+        detection(x, 60, computer="WS01"),
         detection(b, HOUR * 1.5, computer="WS02"),
+        detection(x, HOUR * 1.5 + 60, computer="WS02"),
     ]
     first = build_incidents(detections)
     again = build_incidents(list(reversed(detections)))
@@ -296,14 +312,16 @@ def test_ids_follow_time_order_and_are_deterministic():
     assert [i.detections[0].rule.id for i in again] == ["a", "b", "c"]
 
 
-def test_every_detection_is_in_exactly_one_incident():
+def test_a_detection_is_in_at_most_one_incident():
     rules = [make_rule(f"r{i}") for i in range(6)]
     detections = [
-        detection(rule, i * 40 * MINUTE, computer=f"WS0{i % 2}") for i, rule in enumerate(rules)
+        detection(rule, i * 20 * MINUTE, computer=f"WS0{i % 2}") for i, rule in enumerate(rules)
     ]
-    incidents = build_incidents(detections)
+    lonely = detection(make_rule("lonely"), 0, computer="SRV9")
+    incidents = build_incidents([*detections, lonely])
     grouped = [d for i in incidents for d in i.detections]
     assert sorted(map(id, grouped)) == sorted(map(id, detections))
+    assert len(grouped) == len(set(map(id, grouped)))
 
 
 def test_incident_summary_properties():

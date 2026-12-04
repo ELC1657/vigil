@@ -4,10 +4,10 @@ An offline Windows attack-log hunter. Load `.evtx` files, run detection rules ov
 them, map every hit to MITRE ATT&CK, group related hits into incidents and explore
 them in a terminal UI: a small SIEM for log files on disk.
 
-> **Status: work in progress.** EVTX parsing, the rule engine, 16 built-in rules
-> their validation against public attack samples and incident grouping are done.
-> The TUI and reports are next; the full README (architecture, screenshots,
-> limitations) comes with them.
+> **Status: work in progress.** EVTX parsing, the rule engine, 16 built-in rules,
+> their validation against public attack samples, incident grouping and the
+> terminal UI are done. Markdown/HTML reports are next; the full README
+> (architecture, screenshots) comes with them.
 
 ## Install
 
@@ -23,13 +23,38 @@ pip install -e ".[dev]"
 
 ```bash
 python scripts/get_samples.py                 # public attack samples into samples/ (not committed)
-vigil scan samples/EVTX-ATTACK-SAMPLES        # parse, detect, summarise
+vigil tui samples/EVTX-ATTACK-SAMPLES         # the interactive UI (or `vigil tui` to pick a path)
+vigil scan samples/EVTX-ATTACK-SAMPLES        # headless: parse, detect, summarise
 vigil scan samples/ -s high --json out.json   # only high/critical, also as JSON
 vigil scan samples/ --timelines               # also print each incident's timeline
 vigil rules                                   # list loaded rules
 pytest                                        # tests (most run without the samples)
 python scripts/validate_samples.py --check    # rebuild docs/VALIDATION.md
 ```
+
+## The terminal UI
+
+`vigil tui [path]` opens a load screen: type a path or pick a file or folder in
+the tree, and a progress bar follows the parse. Parsing runs in a worker thread,
+so the UI keeps responding on large log sets. When it is done you see the files,
+events, time range, hosts and channels, and Enter opens five tabs:
+
+| Key | Tab | What it shows |
+|---|---|---|
+| `1` | Dashboard | Detection counts by severity, incidents, top ATT&CK techniques, hosts and accounts, the scan overview and the worst incidents |
+| `2` | Detections | The detections table. Filter it (`f`) with `sev:high rule:lsass host:pc04 tech:T1003 tactic:persistence user:admin -host:dc01`, sort with `s`/`r` or by clicking a header, Enter for the detail: description, why it matched, the evidence, false-positive notes and every event as pretty-printed raw JSON (`n`/`p` to step through them) |
+| `3` | Incidents | The incident list, and the selected incident's timeline of events with the severity reasoning and what linked the detections. Enter on a timeline row opens that detection at that event |
+| `4` | ATT&CK | One column per tactic the loaded rules cover, techniques underneath: coloured by the worst severity seen, dimmed when covered but not seen. Enter shows the technique's detections |
+| `5` | Search | Searches **every** event, not only detections: `event_id:4625 user:admin`, `host:dc01 -user:system`, `cmd:"-enc"`, a raw field such as `GrantedAccess:0x1410`, or bare words. Enter shows the fields and the raw record, re-read from the file |
+
+`/` jumps to search, `o` opens other logs, `t` cycles the dark themes, `?` lists
+every key, `q` quits. In a text box, Esc returns to the table under it.
+
+The UI keeps every parsed event in memory so the search can cover all of them;
+the raw JSON is only kept for events in detections and re-read from the file
+for the rest. `vigil scan` keeps neither and uses much less memory.
+
+## Headless scan
 
 `vigil scan` prints an overview, the channels and hosts seen, the most common
 event IDs, a **notable events** table (event IDs such as 1102, 4720, 7045 or
@@ -40,7 +65,7 @@ detections and the incidents.
 key evidence: the process that opened LSASS, the service name and command, the
 Run key and value, the scheduled task name, Office parent -> child process, the
 group a member was added to. Long values are shortened in the table (paths keep
-their last two parts); `--json` always has the full text. Two clean-ups happen
+their last two parts); `--json` always has the full text. Three clean-ups happen
 before anything is shown:
 
 - **Duplicates are merged.** Hits of the same single-event rule on the same
@@ -50,8 +75,15 @@ before anything is shown:
 - **Redundant hits are suppressed.** A rule can declare `suppresses:` (below), so
   a service installed with a `cmd.exe /c` command is reported once, as the high
   rule, not also as the low "service installed" rule.
+- **Repeats are grouped.** When the same rule fires again on the same host for
+  the same accounts (or, for threshold rules, the same source IP or account),
+  each time within the incident window of the last, the hits are one row. The
+  **Hits** column counts them and **Last seen** shows when the last one was.
+  An LSASS dump tool run three times in twenty minutes is one row with 3 hits.
 
-**Incidents** group detections into one story. Two detections are linked when
+**Incidents** group detections of **at least two different rules** into one
+story; a rule repeating on its own is a grouped row, not an incident. Two
+detections are linked when
 they share a host, an account, a source IP or a logon session and the later one
 starts within the incident window (`--incident-window`, default `1h`) of the
 earlier one ending. Links chain, so a password spray against a DC, a new admin
@@ -69,12 +101,13 @@ Incident severity is the highest detection severity, raised one level (marked
 primary tactic counts (the first tactic of its first technique), so one rule
 mapped to three tactics is not mistaken for a three-stage attack. This is also
 how context reaches low-severity rules: a cleared log on its own stays a low
-incident, while the same log clear after a DCSync sits inside a critical one.
+detection, while the same log clear after a DCSync sits inside a critical
+incident.
 
-The incidents table lists incidents of two or more detections; single
-detections are already in the detections table, and all incidents are in the
-JSON, each with its detection IDs, the links that joined them and a timeline.
-`--min-severity` filters incidents by incident severity.
+In `--json`, every detection has an ID and every incident lists its detection
+IDs, the links that joined them and a timeline. `--min-severity` filters
+incidents by incident severity; a low detection inside a shown incident is
+still included in the JSON so its ID resolves.
 
 ## Test data
 
@@ -236,6 +269,28 @@ the samples where it should fire but doesn't and why, and the known false
 positives. In short: 12 of 16 rules fire on the samples; the other four
 (Kerberoasting, AS-REP roasting, single-account brute force, new admin account)
 have no matching events in the dataset and are covered by unit tests only.
+
+## Limitations
+
+Honest notes on what Vigil does not do (a fuller list comes with the final README):
+
+- **Offline only.** It reads exported `.evtx` files; it is not a SIEM, has no
+  live collection, alerting or long-term storage, and does not replace one.
+- **Rule coverage is small.** 16 rules for well-known techniques. Anything
+  without a rule is not detected, and four rules have no matching events in the
+  public samples, so they are tested with synthetic events only.
+- **Incidents can over-group on busy servers.** Two detections on the same host
+  within the window are linked even when nothing else ties them together. On a
+  domain controller or file server, where unrelated alerts are common, that can
+  merge separate activity into one incident; on the samples it joins separate
+  recordings made on the same lab machine (see the incidents section of
+  [docs/VALIDATION.md](docs/VALIDATION.md)). Shorten `--incident-window` there,
+  and check each incident's "linked by" list: a link through a logon session,
+  account or IP is stronger evidence than a link through the host alone.
+- **The UI holds every event in memory** so search can cover all of them. A few
+  hundred MB of logs is fine; for much more, use `vigil scan`, which streams.
+- **Tested on public lab datasets**, not on production logs, which are larger
+  and noisier.
 
 ## License
 
