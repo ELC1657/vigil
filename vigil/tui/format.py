@@ -2,23 +2,18 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from rich.text import Text
 
-from vigil.models import Detection, Event, Severity
-from vigil.parsing.notable import NOTABLE_EVENTS
-from vigil.text import short
+from vigil.models import Detection, Severity
+from vigil.text import channel_short, event_summary, span, stamp
 from vigil.tui.theme import SEVERITY_ICON, SEVERITY_STYLE
 
 
 def severity_text(severity: Severity, raised: bool = False) -> Text:
     label = f"{SEVERITY_ICON[severity]} {severity.label}" + (" ↑" if raised else "")
     return Text(label, style=SEVERITY_STYLE[severity])
-
-
-def stamp(when: datetime | None) -> str:
-    return when.strftime("%Y-%m-%d %H:%M:%S") if when else "-"
 
 
 def last_seen(d: Detection) -> str:
@@ -32,17 +27,6 @@ def last_seen(d: Detection) -> str:
     return d.last_seen.strftime("%H:%M:%S" if same_day else "%m-%d %H:%M")
 
 
-def span(delta: timedelta) -> str:
-    seconds = int(delta.total_seconds())
-    if seconds < 60:
-        return f"{seconds}s"
-    if seconds < 3600:
-        return f"{seconds // 60}m"
-    if seconds < 86400:
-        return f"{seconds // 3600}h{seconds % 3600 // 60:02d}m"
-    return f"{seconds // 86400}d{seconds % 86400 // 3600:02d}h"
-
-
 def short_list(items: list[str], limit: int = 2) -> str:
     if len(items) <= limit:
         return ", ".join(items)
@@ -53,27 +37,9 @@ def short_host(computer: str) -> str:
     return computer.split(".")[0]
 
 
-def event_summary(event: Event, width: int = 90) -> str:
-    """One line saying what an event is about, for timelines and search results."""
-    parts: list[str] = []
-    meaning = NOTABLE_EVENTS.get((event.channel, event.event_id))
-    if meaning:
-        parts.append(meaning)
-    if event.subject_user and event.target_user and event.subject_user != event.target_user:
-        parts.append(f"{event.subject_user} -> {event.target_user}")
-    elif event.subject_user or event.target_user:
-        parts.append(f"user {event.subject_user or event.target_user}")
-    if event.source_ip and event.source_ip not in ("-", "::1", "127.0.0.1"):
-        parts.append(f"from {event.source_ip}")
-    if event.command_line:
-        parts.append(event.command_line)
-    elif event.process:
-        parts.append(event.process)
-    if not parts:
-        parts = [f"{k}={v}" for k, v in list(event.fields.items())[:3] if v and v != "-"]
-    return short("; ".join(parts), width)
-
-
-def channel_short(channel: str) -> str:
-    """'Microsoft-Windows-Sysmon/Operational' -> 'Sysmon/Operational'."""
-    return channel.removeprefix("Microsoft-Windows-") or "(no channel)"
+__all__ = [
+    "channel_short",
+    "event_summary",
+    "span",
+    "stamp",
+]  # shared with the reports, live in vigil.text

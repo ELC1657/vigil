@@ -13,3 +13,5 @@ samples/
 *.report.md
 *.report.html
 out*.json
+/report.md
+/report.html

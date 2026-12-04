@@ -170,6 +170,30 @@ def test_pth_ignores(event):
     assert fire("pass-the-hash-seclogo", [event]) == []
 
 
+@pytest.mark.parametrize(
+    ("outbound", "shown"),
+    [
+        # Invoke_TokenDuplication_UAC_Bypass4624.evtx really logs user "l", domain "o":
+        # placeholder credentials. A one-character value must come through whole.
+        ("l", "IEUser -> network as l"),
+        ("MalseclogonUser", "IEUser -> network as MalseclogonUser"),
+        ("-", "IEUser -> network as (not logged)"),
+    ],
+)
+def test_pth_details_show_the_outbound_user_unchanged(outbound: str, shown: str):
+    event = make_event(
+        4624,
+        SubjectUserName="IEUser",
+        TargetUserName="IEUser",
+        LogonType=9,
+        LogonProcessName="seclogo",
+        TargetOutboundUserName=outbound,
+        TargetOutboundDomainName="o",
+    )
+    [detection] = fire("pass-the-hash-seclogo", [event])
+    assert detection.details == shown
+
+
 # ------------------------------------------------ account-created-added-to-privileged-group
 
 SYSMON = "Microsoft-Windows-Sysmon/Operational"

@@ -7,6 +7,7 @@ from vigil.incidents.grouping import (
     ESCALATE_AT,
     MIN_RULES,
     build_incidents,
+    story,
 )
 
 __all__ = [
@@ -17,4 +18,5 @@ __all__ = [
     "Entity",
     "build_incidents",
     "entities",
+    "story",
 ]

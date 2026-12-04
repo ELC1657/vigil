@@ -77,6 +77,10 @@ class Rule:
     references: tuple[str, ...] = ()
     details: str | None = None  # template for the key evidence, see engine/details.py
     suppresses: tuple[str, ...] = ()  # rule IDs whose detections on the same events are dropped
+    # Activity that hides earlier activity (clearing logs). In an incident it only
+    # counts when it comes after other detections; before them it is marked as
+    # preceding activity and left out of the severity raise. See incidents/grouping.py.
+    covers_tracks: bool = False
     path: Path | None = field(default=None, compare=False)
 
     @property

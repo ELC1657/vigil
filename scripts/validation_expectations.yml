@@ -50,7 +50,10 @@ pass-the-hash-seclogo:
     Invoke_TokenDuplication_UAC_Bypass4624.evtx: >
       UAC bypass by token duplication. It starts a process with
       CreateProcessWithLogonW and network-only credentials, which logs the same
-      type 9 / seclogo logon. Malicious, but not pass-the-hash.
+      type 9 / seclogo logon. Malicious, but not pass-the-hash. The Details column
+      reads "network as l": the record really has TargetOutboundUserName "l" and
+      TargetOutboundDomainName "o", placeholder credentials the script passes, since
+      only the duplicated token matters.
     security_4624_4673_token_manip.evtx: >
       Token manipulation through the same network-only logon API. Malicious,
       but not pass-the-hash.

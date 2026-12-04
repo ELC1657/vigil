@@ -56,6 +56,7 @@ _RULE_KEYS = {
     "references",
     "details",
     "suppresses",
+    "covers_tracks",
 }
 _REQUIRED = ("id", "title", "description", "severity", "attack", "logic")
 _SINGLE_KEYS = {"type", "match", "exclude"}
@@ -143,6 +144,7 @@ def parse_rule(data: Any, path: Path | None = None) -> Rule:
     suppresses = _string_list(data.get("suppresses", []), "suppresses", allow_scalar=True)
     if rule_id in suppresses:
         raise RuleError("a rule cannot suppress itself")
+    covers_tracks = _bool(data.get("covers_tracks", "false"), "covers_tracks")
 
     return Rule(
         id=rule_id,
@@ -155,6 +157,7 @@ def parse_rule(data: Any, path: Path | None = None) -> Rule:
         references=_string_list(data.get("references", []), "references"),
         details=details,
         suppresses=suppresses,
+        covers_tracks=covers_tracks,
         path=path,
     )
 
@@ -316,6 +319,13 @@ def parse_window(text: str) -> timedelta:
     if not match or int(match.group(1)) == 0:
         raise RuleError(f"window {text!r} must look like 30s, 5m, 2h or 1d")
     return timedelta(**{_WINDOW_UNITS[match.group(2)]: int(match.group(1))})
+
+
+def _bool(value: Any, where: str) -> bool:
+    text = _string(value, where).strip().lower()
+    if text not in {"true", "false"}:
+        raise RuleError(f"{where} must be true or false, got {text!r}")
+    return text == "true"
 
 
 def _threshold(value: Any) -> int:

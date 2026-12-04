@@ -8,6 +8,7 @@ from typing import Any
 from tests.conftest import make_event
 from vigil.engine import Engine
 from vigil.incidents import build_incidents, entities
+from vigil.incidents import story as story_text
 from vigil.models import Detection, Event, Severity
 from vigil.rules import BUILTIN_DIR, Rule, load_rules, parse_rule
 
@@ -307,9 +308,115 @@ def test_ids_follow_time_order_and_are_deterministic():
     ]
     first = build_incidents(detections)
     again = build_incidents(list(reversed(detections)))
-    assert [i.id for i in first] == ["INC-001", "INC-002", "INC-003"]
+    # the base time in conftest is 2024-03-10 09:00:00 UTC
+    assert [i.id for i in first] == [
+        "INC-20240310-090000",
+        "INC-20240310-103000",
+        "INC-20240310-120000",
+    ]
+    assert [i.id for i in again] == [i.id for i in first]
     assert [i.detections[0].rule.id for i in first] == ["a", "b", "c"]
-    assert [i.detections[0].rule.id for i in again] == ["a", "b", "c"]
+
+
+def test_ids_do_not_change_when_another_incident_disappears():
+    a, c, x = make_rule("a"), make_rule("c"), make_rule("x")
+    early = [detection(a, 0, computer="WS01"), detection(x, 60, computer="WS01")]
+    late = [detection(c, 3 * HOUR, computer="WS03"), detection(x, 3 * HOUR + 60, computer="WS03")]
+    both = {i.detections[0].rule.id: i.id for i in build_incidents(early + late)}
+    alone = {i.detections[0].rule.id: i.id for i in build_incidents(late)}
+    assert alone["c"] == both["c"] == "INC-20240310-120000"
+
+
+def test_incidents_starting_in_the_same_second_get_a_suffix():
+    a, b = make_rule("a"), make_rule("b")
+    incidents = build_incidents(
+        [
+            detection(a, 0, computer="WS01"),
+            detection(b, 60, computer="WS01"),
+            detection(a, 0, computer="WS02"),
+            detection(b, 60, computer="WS02"),
+        ]
+    )
+    assert [i.id for i in incidents] == ["INC-20240310-090000", "INC-20240310-090000-2"]
+
+
+# --------------------------------------------------------------------------- log clears and order
+
+
+def clear_rule() -> Rule:
+    return parse_rule(
+        {
+            "id": "log-cleared",
+            "title": "log cleared",
+            "description": "d",
+            "severity": "low",
+            "covers_tracks": "true",
+            "attack": [{"technique": "T1070.001", "name": "Clear", "tactic": "defense-evasion"}],
+            "logic": {"type": "single", "match": {"event_id": "1102"}},
+        }
+    )
+
+
+EXECUTION = make_rule("execution-rule", "medium", "execution")
+PERSISTENCE = make_rule("persistence-rule", "medium", "persistence")
+
+
+def test_a_log_clear_after_the_activity_covers_tracks_and_raises():
+    [incident] = build_incidents(
+        [
+            detection(EXECUTION, 0),
+            detection(PERSISTENCE, 5 * MINUTE),
+            detection(clear_rule(), 10 * MINUTE),
+        ]
+    )
+    assert incident.preceding == []
+    assert incident.tactics == ["execution", "persistence", "defense-evasion"]
+    assert incident.severity == Severity.HIGH  # medium, raised for 3 tactics
+    assert "log-cleared after the activity (covering tracks)" in incident.severity_reason
+    assert story_text(incident) == "execution-rule -> persistence-rule -> log-cleared"
+
+
+def test_a_log_clear_before_the_activity_is_preceding_and_does_not_raise():
+    clear = detection(clear_rule(), 0)
+    [incident] = build_incidents(
+        [clear, detection(EXECUTION, 5 * MINUTE), detection(PERSISTENCE, 10 * MINUTE)]
+    )
+    assert incident.preceding == [clear]
+    assert incident.precedes(clear)
+    assert incident.detections[0] is clear  # still linked, still in the timeline
+    assert incident.tactics == ["execution", "persistence"]
+    assert incident.severity == Severity.MEDIUM
+    assert "log-cleared before the activity (preceding activity" in incident.severity_reason
+    assert story_text(incident) == (
+        "log-cleared (preceding activity) -> execution-rule -> persistence-rule"
+    )
+
+
+def test_a_log_clear_between_detections_counts_as_covering_tracks():
+    clear = detection(clear_rule(), 5 * MINUTE)
+    [incident] = build_incidents(
+        [detection(EXECUTION, 0), clear, detection(PERSISTENCE, 10 * MINUTE)]
+    )
+    assert incident.preceding == []
+    assert incident.severity == Severity.HIGH
+
+
+def test_clears_before_and_after_the_activity_are_judged_separately():
+    before, after = detection(clear_rule(), 0), detection(clear_rule(), 30 * MINUTE)
+    [incident] = build_incidents(
+        [before, detection(EXECUTION, 5 * MINUTE), detection(PERSISTENCE, 10 * MINUTE), after]
+    )
+    assert incident.preceding == [before]
+    assert incident.tactics == ["execution", "persistence", "defense-evasion"]
+    assert story_text(incident) == (
+        "log-cleared (preceding activity) -> execution-rule -> persistence-rule -> log-cleared"
+    )
+
+
+def test_story_collapses_repeats():
+    a, b = make_rule("a"), make_rule("b")
+    [incident] = build_incidents([detection(a, 0), detection(a, 60), detection(b, 120)])
+    assert story_text(incident) == "a (x2) -> b"
 
 
 def test_a_detection_is_in_at_most_one_incident():

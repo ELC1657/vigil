@@ -183,8 +183,14 @@ class Incident:
     detections: list[Detection]
     severity: Severity
     severity_reason: str
-    tactics: list[str]  # primary tactics, in the order they first appear
+    tactics: list[str]  # primary tactics counted for severity, in order of appearance
     links: list[str]  # why the detections were grouped, e.g. "host DC1 (3 links)"
+    # Detections of covers_tracks rules (log clears) that come before everything
+    # else in the incident: linked, but not counted toward the severity raise.
+    preceding: list[Detection] = field(default_factory=list)
+
+    def precedes(self, detection: Detection) -> bool:
+        return any(p is detection for p in self.preceding)
 
     @property
     def first_seen(self) -> datetime:

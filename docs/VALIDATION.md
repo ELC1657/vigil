@@ -46,19 +46,25 @@ or logon session within 1h), from the default `vigil scan` settings.
 
 Each sample file is a separate recording, so an incident spanning several files
 joins recordings that happened to be made on the same lab machine within an hour.
-Linked by the host alone: INC-001, INC-006, INC-007. That is the
+Linked by the host alone: INC-20190317-190941, INC-20190719-144453, INC-20200722-202927. That is the
 over-grouping the README's Limitations section describes for busy servers.
+
+Log clears: researchers clear the log before recording, so in these samples a
+clear normally comes before the attack. Such a clear is linked but marked
+*preceding activity* and does not count toward the 3-tactic raise. A clear after
+other detections counts as covering tracks. Here that happens only where a
+clear from one recording follows another recording on the same machine (INC-20190317-190941, INC-20190508-021043), not because an attacker cleaned up.
 
 | Incident | Severity | Hosts | Story | Linked by | Sample files |
 |---|---|---|---|---|---|
-| INC-001 | high (highest detection) | PC04 | lsass-memory-access → event-log-cleared | host PC04 (1 link) | `net_share_drive_5142.evtx`, `sysmon_10_11_lsass_memdump.evtx`, `sysmon_10_lsass_mimikatz_sekurlsa_logonpasswords.evtx` |
-| INC-002 | medium (highest detection) | PC01 | event-log-cleared → pass-the-hash-seclogo | account user01 (1 link); host PC01 (1 link) | `LM_4624_mimikatz_sekurlsa_pth_source_machine.evtx`, `LM_WMIC_4648_rpcss.evtx` |
-| INC-003 | low (highest detection), raised to medium: 3 tactics (defense-evasion, execution, persistence) | WIN-77LTAPHIQ1R | event-log-cleared → scheduled-task-created → service-installed | host WIN-77LTAPHIQ1R (2 links); account Administrator (1 link) | `LM_Remote_Service02_7045.evtx`, `LM_ScheduledTask_ATSVC_target_host.evtx`, `dicovery_4661_net_group_domain_admins_target.evtx`, `temp_scheduled_task_4698_4699.evtx` |
-| INC-004 | critical (highest detection) | DC1 | dcsync → event-log-cleared | account administrator (1 link); host DC1 (1 link) | `CA_DCSync_4662.evtx`, `persistence_security_dcshadow_4742.evtx` |
-| INC-005 | high (highest detection), raised to critical: 3 tactics (defense-evasion, lateral-movement, credential-access) | IEWIN7 | event-log-cleared → pass-the-hash-seclogo → lsass-memory-access | host IEWIN7 (2 links); account IEUser (1 link) | `security_4624_4673_token_manip.evtx`, `sysmon_20_21_1_CommandLineEventConsumer.evtx` |
-| INC-006 | high (highest detection) | MSEDGEWIN10 | run-key-persistence → lsass-memory-access | host MSEDGEWIN10 (1 link) | `PanacheSysmon_vs_AtomicRedTeam01.evtx` |
-| INC-007 | high (highest detection) | 01566s-win16-ir | event-log-cleared → password-spraying | host 01566s-win16-ir (1 link) | `kerberos_pwd_spray_4771.evtx` |
-| INC-008 | high (highest detection) | MSEDGEWIN10 | pass-the-hash-seclogo → lsass-memory-access | account IEUser (1 link); host MSEDGEWIN10 (1 link) | `tutto_malseclogon.evtx` |
+| INC-20190317-190941 | high (highest detection); event-log-cleared after the activity (covering tracks) | PC04 | lsass-memory-access -> event-log-cleared | host PC04 (1 link) | `net_share_drive_5142.evtx`, `sysmon_10_11_lsass_memdump.evtx`, `sysmon_10_lsass_mimikatz_sekurlsa_logonpasswords.evtx` |
+| INC-20190318-110625 | medium (highest detection); event-log-cleared before the activity (preceding activity, not counted toward the raise) | PC01 | event-log-cleared (preceding activity) -> pass-the-hash-seclogo | account user01 (1 link); host PC01 (1 link) | `LM_4624_mimikatz_sekurlsa_pth_source_machine.evtx`, `LM_WMIC_4648_rpcss.evtx` |
+| INC-20190318-232337 | low (highest detection); event-log-cleared before the activity (preceding activity, not counted toward the raise) | WIN-77LTAPHIQ1R | event-log-cleared (preceding activity) -> scheduled-task-created -> service-installed | host WIN-77LTAPHIQ1R (2 links); account Administrator (1 link) | `LM_Remote_Service02_7045.evtx`, `LM_ScheduledTask_ATSVC_target_host.evtx`, `dicovery_4661_net_group_domain_admins_target.evtx`, `temp_scheduled_task_4698_4699.evtx` |
+| INC-20190508-021043 | critical (highest detection); event-log-cleared after the activity (covering tracks) | DC1 | dcsync -> event-log-cleared | account administrator (1 link); host DC1 (1 link) | `CA_DCSync_4662.evtx`, `persistence_security_dcshadow_4742.evtx` |
+| INC-20190511-171006 | high (highest detection); event-log-cleared before the activity (preceding activity, not counted toward the raise) | IEWIN7 | event-log-cleared (preceding activity) -> pass-the-hash-seclogo -> lsass-memory-access | host IEWIN7 (2 links); account IEUser (1 link) | `security_4624_4673_token_manip.evtx`, `sysmon_20_21_1_CommandLineEventConsumer.evtx` |
+| INC-20190719-144453 | high (highest detection) | MSEDGEWIN10 | run-key-persistence -> lsass-memory-access | host MSEDGEWIN10 (1 link) | `PanacheSysmon_vs_AtomicRedTeam01.evtx` |
+| INC-20200722-202927 | high (highest detection); event-log-cleared before the activity (preceding activity, not counted toward the raise) | 01566s-win16-ir | event-log-cleared (preceding activity) -> password-spraying | host 01566s-win16-ir (1 link) | `kerberos_pwd_spray_4771.evtx` |
+| INC-20211207-173301 | high (highest detection) | MSEDGEWIN10 | pass-the-hash-seclogo -> lsass-memory-access | account IEUser (1 link); host MSEDGEWIN10 (1 link) | `tutto_malseclogon.evtx` |
 
 ## account-created-added-to-privileged-group
 
@@ -227,7 +233,7 @@ Does not fire on any sample.
 | Sample file | Detections | Verdict |
 |---|---:|---|
 | `LM_4624_mimikatz_sekurlsa_pth_source_machine.evtx` | 1 | expected: Mimikatz sekurlsa::pth on the source machine: 4624 logon type 9 via seclogo. |
-| `Invoke_TokenDuplication_UAC_Bypass4624.evtx` | 1 | reviewed: UAC bypass by token duplication. It starts a process with CreateProcessWithLogonW and network-only credentials, which logs the same type 9 / seclogo logon. Malicious, but not pass-the-hash. |
+| `Invoke_TokenDuplication_UAC_Bypass4624.evtx` | 1 | reviewed: UAC bypass by token duplication. It starts a process with CreateProcessWithLogonW and network-only credentials, which logs the same type 9 / seclogo logon. Malicious, but not pass-the-hash. The Details column reads "network as l": the record really has TargetOutboundUserName "l" and TargetOutboundDomainName "o", placeholder credentials the script passes, since only the duplicated token matters. |
 | `security_4624_4673_token_manip.evtx` | 1 | reviewed: Token manipulation through the same network-only logon API. Malicious, but not pass-the-hash. |
 | `tutto_malseclogon.evtx` | 1 | reviewed: MalSeclogon abuses the Secondary Logon service to get a handle to LSASS, creating a type 9 / seclogo logon on the way. Credential dumping (also caught by lsass-memory-access), not pass-the-hash. |
 

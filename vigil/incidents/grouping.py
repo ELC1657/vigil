@@ -18,6 +18,18 @@ detections that are all the same rule is not returned as an incident.
 Severity: the highest detection severity, raised one level (up to critical) when
 the incident covers ESCALATE_AT or more different primary tactics, i.e. it looks
 like several stages of an attack rather than one action.
+
+Order matters for rules marked ``covers_tracks`` (clearing logs). An attacker
+clears logs after acting, so a log clear that comes after another detection in
+the incident counts normally: covering tracks is a tactic of its own. A log clear
+that comes before all the others is usually someone preparing a host (in the
+public samples, researchers clearing the log before recording); it stays linked,
+but is marked as preceding activity and its tactic does not count toward the
+raise.
+
+IDs come from the incident's first-seen time (INC-20190511-171006), so they sort
+in time order and do not change when other incidents appear or disappear, e.g.
+after a rule change. Two incidents starting in the same second get -2, -3, ...
 """
 
 from __future__ import annotations
@@ -87,18 +99,43 @@ def build_incidents(
         for root, indexes in members.items()
         if len({ordered[i].rule.id for i in indexes}) >= MIN_RULES
     ]
-    incidents.sort(key=lambda inc: inc.first_seen)
-    for number, incident in enumerate(incidents, start=1):
-        incident.id = f"INC-{number:03d}"
+    incidents.sort(key=lambda inc: (inc.first_seen, inc.detections[0].rule.id, inc.hosts))
+    _assign_ids(incidents)
     return incidents
+
+
+def _assign_ids(incidents: list[Incident]) -> None:
+    used: Counter[str] = Counter()
+    for incident in incidents:
+        base = "INC-" + incident.first_seen.strftime("%Y%m%d-%H%M%S")
+        used[base] += 1
+        incident.id = base if used[base] == 1 else f"{base}-{used[base]}"
+
+
+def story(incident: Incident) -> str:
+    """Rule IDs in time order, runs collapsed, preceding activity marked.
+
+    'event-log-cleared (preceding activity) -> pass-the-hash-seclogo -> lsass-memory-access'
+    """
+    steps: list[tuple[str, int]] = []  # (label, how many in a row)
+    for detection in incident.detections:
+        label = detection.rule.id
+        if incident.precedes(detection):
+            label += " (preceding activity)"
+        if steps and steps[-1][0] == label:
+            steps[-1] = (label, steps[-1][1] + 1)
+        else:
+            steps.append((label, 1))
+    return " -> ".join(label if n == 1 else f"{label} (x{n})" for label, n in steps)
 
 
 def _make_incident(detections: list[Detection], link_counts: Counter[str]) -> Incident:
     detections.sort(key=lambda d: (d.first_seen, d.rule.id))
+    preceding = _preceding(detections)
     tactics: list[str] = []
     for detection in detections:
         tactic = detection.rule.primary_tactic
-        if tactic not in tactics:
+        if not any(p is detection for p in preceding) and tactic not in tactics:
             tactics.append(tactic)
 
     base = max(d.severity for d in detections)
@@ -113,6 +150,16 @@ def _make_incident(detections: list[Detection], link_counts: Counter[str]) -> In
         reason = f"{base.label} (highest detection)"
         if len(tactics) >= ESCALATE_AT:
             reason += f"; spans {len(tactics)} tactics, already critical"
+    covering = [
+        d for d in detections if d.rule.covers_tracks and not any(p is d for p in preceding)
+    ]
+    if covering:
+        reason += f"; {covering[0].rule.id} after the activity (covering tracks)"
+    if preceding:
+        reason += (
+            f"; {preceding[0].rule.id} before the activity (preceding activity, "
+            "not counted toward the raise)"
+        )
 
     links = [
         f"{label} ({count} link{'s' if count > 1 else ''})"
@@ -125,4 +172,18 @@ def _make_incident(detections: list[Detection], link_counts: Counter[str]) -> In
         severity_reason=reason,
         tactics=tactics,
         links=links,
+        preceding=preceding,
     )
+
+
+def _preceding(detections: list[Detection]) -> list[Detection]:
+    """covers_tracks detections that start before every other kind of detection.
+
+    One that comes after at least one other detection is covering tracks and counts.
+    An incident made only of covers_tracks rules has nothing to precede.
+    """
+    others = [d.first_seen for d in detections if not d.rule.covers_tracks]
+    if not others:
+        return []
+    first_other = min(others)
+    return [d for d in detections if d.rule.covers_tracks and d.first_seen < first_other]

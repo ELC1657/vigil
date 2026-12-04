@@ -1,4 +1,4 @@
-"""Command line: `vigil scan` and `vigil rules` (headless) and `vigil tui`; `report` comes later."""
+"""Command line: `vigil scan`, `vigil report` and `vigil rules` (headless) and `vigil tui`."""
 
 from __future__ import annotations
 
@@ -16,10 +16,11 @@ from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn, T
 from rich.table import Table
 
 from vigil import __version__
-from vigil.incidents import ESCALATE_AT
+from vigil.incidents import ESCALATE_AT, story
 from vigil.models import Detection, Incident, Severity
 from vigil.parsing import FileStats, find_evtx_files
 from vigil.parsing.notable import NOTABLE_EVENTS
+from vigil.report import build_report, render_html, render_markdown
 from vigil.rules import BUILTIN_DIR, Rule, RuleError, load_rules
 from vigil.rules.loader import parse_window
 from vigil.scan import ScanResult, run_scan
@@ -103,31 +104,7 @@ def scan(
         raise typer.Exit(2) from None
     loaded = _load_rules_or_exit(rules, no_builtin)
 
-    try:
-        total_files = len(find_evtx_files(path))
-    except FileNotFoundError:
-        err_console.print(f"[red]No such file or folder:[/] {path}")
-        raise typer.Exit(1) from None
-    if total_files == 0:
-        err_console.print(f"[yellow]No .evtx files found in[/] {path}")
-        raise typer.Exit(1)
-
-    with Progress(
-        TextColumn("[bold blue]parsing"),
-        BarColumn(),
-        MofNCompleteColumn(),
-        TextColumn("files"),
-        TimeElapsedColumn(),
-        TextColumn("{task.description}"),
-        console=err_console,
-        transient=True,
-    ) as progress:
-        task = progress.add_task("", total=total_files)
-
-        def on_file(file: FileStats, done: int, _total: int) -> None:
-            progress.update(task, completed=done, description=file.path.name)
-
-        result = run_scan(path, loaded, progress=on_file, incident_window=window)
+    result = _scan_with_progress(path, loaded, window)
 
     shown = result.at_least(floor)
     incidents = result.incidents_at_least(floor)
@@ -144,6 +121,53 @@ def scan(
         payload = _result_dict(result, shown, incidents, top)
         json_out.write_text(json.dumps(payload, indent=2))
         err_console.print(f"[green]wrote[/] {json_out}")
+
+
+@app.command()
+def report(
+    path: Annotated[Path, typer.Argument(help="An .evtx file or a folder of them.")],
+    output: Annotated[
+        Path | None,
+        typer.Option(
+            "--output", "-o", help="File to write (default report.md, or report.html with --html)."
+        ),
+    ] = None,
+    html: Annotated[
+        bool, typer.Option("--html", help="Write a self-contained HTML file instead of Markdown.")
+    ] = False,
+    rules: RulesOption = None,
+    no_builtin: NoBuiltinOption = False,
+    min_severity: Annotated[
+        str,
+        typer.Option(
+            "--min-severity", "-s", help="Only report low, medium, high or critical and up."
+        ),
+    ] = "low",
+    incident_window: Annotated[
+        str,
+        typer.Option(
+            "--incident-window",
+            help="Max gap between related detections in one incident, e.g. 30m, 1h, 1d.",
+        ),
+    ] = "1h",
+) -> None:
+    """Write a Markdown or HTML report: summary, incidents, detections, ATT&CK, limitations."""
+    try:
+        floor = Severity.parse(min_severity)
+        window = parse_window(incident_window)
+    except (ValueError, RuleError) as exc:
+        err_console.print(f"[red]{exc}[/]")
+        raise typer.Exit(2) from None
+    as_html = html or (output is not None and output.suffix.lower() in {".html", ".htm"})
+    target = output or Path("report.html" if as_html else "report.md")
+    loaded = _load_rules_or_exit(rules, no_builtin)
+    result = _scan_with_progress(path, loaded, window)
+    built = build_report(result, path, floor=floor, window=incident_window)
+    target.write_text(render_html(built) if as_html else render_markdown(built), encoding="utf-8")
+    err_console.print(
+        f"[green]wrote[/] {target}: {len(built.detections)} detections, "
+        f"{len(built.incidents)} incidents"
+    )
 
 
 @app.command()
@@ -212,6 +236,35 @@ def _load_rules_or_exit(extra: list[Path] | None, no_builtin: bool) -> list[Rule
             err_console.print(f"[red]rule error:[/] {error}")
         raise typer.Exit(2)
     return loaded
+
+
+def _scan_with_progress(path: Path, rules: list[Rule], window: timedelta) -> ScanResult:
+    """Scan with a progress bar on stderr, so stdout stays clean for the results."""
+    try:
+        total_files = len(find_evtx_files(path))
+    except FileNotFoundError:
+        err_console.print(f"[red]No such file or folder:[/] {path}")
+        raise typer.Exit(1) from None
+    if total_files == 0:
+        err_console.print(f"[yellow]No .evtx files found in[/] {path}")
+        raise typer.Exit(1)
+
+    with Progress(
+        TextColumn("[bold blue]parsing"),
+        BarColumn(),
+        MofNCompleteColumn(),
+        TextColumn("files"),
+        TimeElapsedColumn(),
+        TextColumn("{task.description}"),
+        console=err_console,
+        transient=True,
+    ) as progress:
+        task = progress.add_task("", total=total_files)
+
+        def on_file(file: FileStats, done: int, _total: int) -> None:
+            progress.update(task, completed=done, description=file.path.name)
+
+        return run_scan(path, rules, progress=on_file, incident_window=window)
 
 
 def _severity(severity: Severity) -> str:
@@ -351,21 +404,10 @@ def _print_incidents(
             _short_list(sorted({h.split(".")[0] for h in incident.hosts}, key=str.lower)),
             _short_list(incident.users),
             str(len(incident.tactics)),
-            escape(short(_story(incident), STORY_WIDTH)),
+            escape(short(story(incident), STORY_WIDTH)),
         )
     console.print(table)
     console.print("[dim]↑ raised one level: the incident spans 3 or more ATT&CK tactics[/]")
-
-
-def _story(incident: Incident) -> str:
-    """Rule IDs in time order, runs collapsed: 'password-spraying -> ... -> event-log-cleared'."""
-    runs: list[list[Any]] = []  # [rule id, how many in a row]
-    for detection in incident.detections:
-        if runs and runs[-1][0] == detection.rule.id:
-            runs[-1][1] += 1
-        else:
-            runs.append([detection.rule.id, 1])
-    return " -> ".join(rule if n == 1 else f"{rule} (x{n})" for rule, n in runs)
 
 
 def _print_timeline(incident: Incident) -> None:
@@ -388,7 +430,7 @@ def _print_timeline(incident: Incident) -> None:
             d.first_seen.strftime("%Y-%m-%d %H:%M:%S"),
             _severity(d.severity),
             d.rule.id,
-            d.rule.primary_tactic,
+            "[dim]preceding activity[/]" if incident.precedes(d) else d.rule.primary_tactic,
             ", ".join(d.hosts),
             _short_list(d.users),
             str(len(d.events)),
@@ -461,6 +503,7 @@ def incident_dict(incident: Incident, ids: dict[int, str]) -> dict[str, Any]:
         "hosts": incident.hosts,
         "users": incident.users,
         "tactics": incident.tactics,
+        "story": story(incident),
         "techniques": [t.id for t in incident.techniques],
         "links": incident.links,
         "event_count": incident.event_count,
@@ -472,6 +515,7 @@ def incident_dict(incident: Incident, ids: dict[int, str]) -> dict[str, Any]:
                 "rule_id": d.rule.id,
                 "severity": d.severity.label,
                 "tactic": d.rule.primary_tactic,
+                "preceding_activity": incident.precedes(d),
                 "hosts": d.hosts,
                 "users": d.users,
                 "events": len(d.events),

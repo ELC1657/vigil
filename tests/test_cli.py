@@ -223,14 +223,14 @@ def test_incidents_table_timeline_and_json(monkeypatch: pytest.MonkeyPatch, tmp_
         in result.output
     )
     assert "password-spraying -> event-log-cleared" in result.output
-    assert "INC-001 timeline: high (highest detection)" in result.output
+    assert "INC-20240310-090000 timeline: high (highest detection)" in result.output
     assert "linked by: host DC01 (1 link)" in result.output
 
     data = json.loads(out.read_text())
     ids = [d["id"] for d in data["detections"]]
     assert ids == ["DET-001", "DET-002"]
     [incident] = data["incidents"]
-    assert incident["id"] == "INC-001"
+    assert incident["id"] == "INC-20240310-090000"
     assert incident["severity"] == "high"
     assert incident["detections"] == ids
     assert [step["rule_id"] for step in incident["timeline"]] == [

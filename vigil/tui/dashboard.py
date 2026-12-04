@@ -10,6 +10,7 @@ from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Static
 
+from vigil.incidents import story
 from vigil.incidents.entities import is_noisy_account
 from vigil.models import Detection, Severity
 from vigil.scan import ScanResult
@@ -106,14 +107,13 @@ class Dashboard(VerticalScroll, can_focus=True):
     def _incident_table(self) -> Table | Text:
         if not self.result.incidents:
             return Text("No incidents: no two different rules linked in time.", style="dim")
-        table = Table.grid(padding=(0, 2))
-        table.add_column(no_wrap=True)
-        table.add_column(no_wrap=True)
-        table.add_column(overflow="ellipsis", no_wrap=True)
+        table = Table.grid(padding=(0, 2), expand=True)
+        table.add_column(no_wrap=True, min_width=max(len(i.id) for i in self.result.incidents))
+        table.add_column(no_wrap=True, min_width=10)
+        table.add_column(overflow="ellipsis", no_wrap=True, ratio=1)
         ranked = sorted(self.result.incidents, key=lambda i: (-i.severity, i.first_seen))
         for incident in ranked[:TOP]:
-            story = " -> ".join(dict.fromkeys(d.rule.id for d in incident.detections))
-            table.add_row(incident.id, severity_text(incident.severity), story)
+            table.add_row(incident.id, severity_text(incident.severity), story(incident))
         if len(ranked) > TOP:
             table.add_row("", "", f"[dim]+{len(ranked) - TOP} more (press 3)[/]")
         return table

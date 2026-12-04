@@ -13,18 +13,19 @@ from textual.binding import Binding, BindingType
 from textual.containers import Horizontal, Vertical
 from textual.widgets import DataTable, Static
 
-from vigil.incidents import ESCALATE_AT
+from vigil.incidents import ESCALATE_AT, story
 from vigil.models import Incident
 from vigil.tui.detail import DetectionScreen
-from vigil.tui.format import event_summary, severity_text, short_host, short_list, span, stamp
+from vigil.tui.format import event_summary, severity_text, short_host, short_list, span
 
 MAX_EVENTS_PER_DETECTION = 50  # a 500-account spray would drown the rest of the story
 
 
 class IncidentsView(Horizontal):
     BINDINGS: ClassVar[list[BindingType]] = [
-        Binding("left", "focus_list", "Incidents", show=False),
-        Binding("right", "focus_timeline", "Timeline", show=False),
+        # priority: the tables would otherwise use the arrows to scroll sideways
+        Binding("left", "focus_list", "Incidents", show=False, priority=True),
+        Binding("right", "focus_timeline", "Timeline", show=False, priority=True),
     ]
     DEFAULT_CSS = """
     IncidentsView #inc-left { width: 62; border-right: solid $surface-lighten-1; }
@@ -53,7 +54,8 @@ class IncidentsView(Horizontal):
         with Vertical(id="inc-left"):
             yield Static(f"Incidents ({len(self.incidents)})", classes="panel-header")
             table: DataTable[Any] = DataTable(id="inc-table", cursor_type="row")
-            table.add_columns("ID", "Severity", "First seen", "Span", "Hosts")
+            # the ID is the first-seen time (INC-YYYYMMDD-HHMMSS), so no separate column
+            table.add_columns("ID", "Severity", "Span", "Hosts")
             yield table
         with Vertical(id="inc-right"):
             yield Static("", classes="panel-header", id="inc-title")
@@ -73,7 +75,6 @@ class IncidentsView(Horizontal):
             table.add_row(
                 incident.id,
                 severity_text(incident.severity, raised=raised),
-                stamp(incident.first_seen),
                 span(incident.last_seen - incident.first_seen),
                 short_list([short_host(h) for h in incident.hosts], 1),
                 key=str(index),
@@ -118,13 +119,16 @@ class IncidentsView(Horizontal):
                 what = Text(f"… {-ei} more events of this detection (Enter to see all)", "dim")
                 timeline.add_row("", "", detection.rule.id, "", "", what, key=key)
                 continue
+            what = escape(event_summary(event))
+            if incident.precedes(detection):
+                what = f"[dim](preceding activity)[/] {what}"
             timeline.add_row(
                 when.strftime("%Y-%m-%d %H:%M:%S"),
                 severity_text(detection.severity),
-                Text(detection.rule.id, style="bold"),
+                Text(detection.rule.id, style="dim" if incident.precedes(detection) else "bold"),
                 str(event.event_id),
                 short_host(event.computer),
-                escape(event_summary(event)),
+                what,
                 key=key,
             )
 
@@ -133,13 +137,14 @@ class IncidentsView(Horizontal):
         table.add_column(style="bold", no_wrap=True)
         table.add_column(overflow="fold")
         table.add_row("Severity", escape(incident.severity_reason))
-        tactics = " -> ".join(incident.tactics)
+        tactics = " -> ".join(incident.tactics) or "-"
         note = (
             f"  [dim](raised at {ESCALATE_AT}+)[/]" if len(incident.tactics) >= ESCALATE_AT else ""
         )
         table.add_row("Tactics", f"{escape(tactics)}{note}")
         table.add_row("Hosts", ", ".join(incident.hosts))
         table.add_row("Accounts", escape(", ".join(incident.users)) or "-")
+        table.add_row("Story", escape(story(incident)))
         table.add_row("Linked by", escape(", ".join(incident.links)))
         return table
 

@@ -5,9 +5,11 @@ description: >
   cleared. Attackers clear logs to remove traces of what they did. On its own
   this rule is low severity: in lab data and in real environments logs are
   also cleared for maintenance or before a test. It matters most when it
-  follows other suspicious activity on the same host, which incident grouping
-  takes into account.
+  follows other suspicious activity on the same host: an attacker clears logs
+  after acting. covers_tracks tells incident grouping exactly that, so a clear
+  that comes before the rest of an incident is shown as preceding activity.
 severity: low
+covers_tracks: true
 attack:
   - technique: T1070.001
     name: "Indicator Removal: Clear Windows Event Logs"

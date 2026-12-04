@@ -25,6 +25,7 @@ from typing import Any
 
 import yaml
 
+from vigil.incidents import story
 from vigil.rules import BUILTIN_DIR, Rule, load_rules
 from vigil.scan import ScanResult, run_scan
 
@@ -202,6 +203,11 @@ def _incident_section(v: Validation) -> list[str]:
     incident here means detections from one recording that tell a multi-step story."""
     incidents = v.scan.incidents
     host_only = [i.id for i in incidents if all(link.startswith("host ") for link in i.links)]
+    covering = [
+        i.id
+        for i in incidents
+        if any(d.rule.covers_tracks and not i.precedes(d) for d in i.detections)
+    ]
     lines = [
         "## Incidents",
         "",
@@ -213,6 +219,13 @@ def _incident_section(v: Validation) -> list[str]:
         f"Linked by the host alone: {', '.join(host_only) or 'none'}. That is the",
         "over-grouping the README's Limitations section describes for busy servers.",
         "",
+        "Log clears: researchers clear the log before recording, so in these samples a",
+        "clear normally comes before the attack. Such a clear is linked but marked",
+        "*preceding activity* and does not count toward the 3-tactic raise. A clear after",
+        "other detections counts as covering tracks. Here that happens only where a",
+        f"clear from one recording follows another recording on the same machine "
+        f"({', '.join(covering) or 'none'}), not because an attacker cleaned up.",
+        "",
     ]
     if not incidents:
         return lines
@@ -221,11 +234,10 @@ def _incident_section(v: Validation) -> list[str]:
         "|---|---|---|---|---|---|",
     ]
     for incident in incidents:
-        story = " → ".join(dict.fromkeys(d.rule.id for d in incident.detections))
         files = sorted({Path(e.source_file).name for d in incident.detections for e in d.events})
         lines.append(
             f"| {incident.id} | {_flat(incident.severity_reason)} "
-            f"| {', '.join(h.split('.')[0] for h in incident.hosts)} | {story} "
+            f"| {', '.join(h.split('.')[0] for h in incident.hosts)} | {story(incident)} "
             f"| {_flat('; '.join(incident.links))} | {', '.join(f'`{f}`' for f in files)} |"
         )
     return [*lines, ""]
