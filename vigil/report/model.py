@@ -12,6 +12,7 @@ from vigil.coverage import Cell, build_matrix
 from vigil.incidents import story
 from vigil.models import Detection, Event, Incident, Severity
 from vigil.scan import ScanResult
+from vigil.text import rule_count
 
 MAX_EVENTS_PER_DETECTION = 25  # in an incident timeline; the detection row has the full count
 DETAILS_LENGTH = 240  # characters of evidence per detection; `vigil scan --json` has it all
@@ -19,9 +20,8 @@ DETAILS_LENGTH = 240  # characters of evidence per detection; `vigil scan --json
 LIMITATIONS = (
     "Offline only: Vigil reads exported .evtx files. It is not a SIEM and does not "
     "replace one: no live collection, alerting or long-term storage.",
-    "Rule coverage is small: {rules} rules for well-known techniques. Activity without "
-    "a rule is not detected, and the absence of a detection is not evidence that "
-    "nothing happened.",
+    "Rule coverage is limited to the {rules} loaded. Activity without a rule is not "
+    "detected, and the absence of a detection is not evidence that nothing happened.",
     "Detections need the right logging. Sysmon rules need Sysmon; most Security log "
     "rules need the matching audit policy.",
     "Incidents are linked by shared host, account, source IP or logon session within "
@@ -30,6 +30,14 @@ LIMITATIONS = (
     "A log clear before the rest of an incident is shown as preceding activity and does "
     "not raise its severity; one after it counts as covering tracks.",
     "The rules were validated on public lab datasets, not on production logs.",
+)
+
+SIGMA_LIMITATION = (
+    "Sigma rules (marked 'sigma:') run on Vigil's own Sigma loader, not a SIEM backend. "
+    "Rules using unsupported features were skipped (`vigil rules --sigma PATH` lists them), "
+    "field names follow Sysmon (with a mapping for Security 4688), and community rules "
+    "have not been reviewed for this data: expect more false positives than from the "
+    "built-in rules."
 )
 
 
@@ -97,8 +105,15 @@ def build_report(
         detections=result.at_least(floor),
         incidents=incidents,
         matrix=build_matrix(result.rules, result.detections),
-        limitations=[text.format(rules=len(result.rules), window=window) for text in LIMITATIONS],
+        limitations=_limitations(result, window),
     )
+
+
+def _limitations(result: ScanResult, window: str) -> list[str]:
+    texts = [text.format(rules=rule_count(result.rules), window=window) for text in LIMITATIONS]
+    if any(rule.source == "sigma" for rule in result.rules):
+        texts.append(SIGMA_LIMITATION)
+    return texts
 
 
 def timeline(incident: Incident) -> list[TimelineRow]:

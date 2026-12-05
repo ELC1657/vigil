@@ -10,10 +10,10 @@ from __future__ import annotations
 from typing import ClassVar
 
 from rich.text import Text
-from textual import on
+from textual import events, on
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
-from textual.containers import Horizontal, Vertical
+from textual.containers import HorizontalScroll, Vertical
 from textual.message import Message
 from textual.widgets import OptionList, Static
 from textual.widgets.option_list import Option
@@ -22,6 +22,8 @@ from vigil.coverage import Cell, build_matrix
 from vigil.models import Detection
 from vigil.rules import Rule
 from vigil.tui.theme import SEVERITY_COLOUR, SEVERITY_ICON
+
+MIN_COLUMN = 24
 
 
 class AttackView(Vertical):
@@ -37,9 +39,7 @@ class AttackView(Vertical):
     DEFAULT_CSS = """
     AttackView #attack-note { height: 1; padding: 0 1; color: $text-muted; background: $panel; }
     AttackView #tactics { height: 1fr; }
-    AttackView .tactic {
-        width: 1fr; min-width: 20; height: 100%; border-right: solid $surface-lighten-1;
-    }
+    AttackView .tactic { width: 24; height: 100%; border-right: solid $surface-lighten-1; }
     AttackView .tactic:last-of-type { border-right: none; }
     AttackView OptionList { height: 1fr; border: none; background: $background; padding: 0; }
     AttackView OptionList:focus { border: none; background: $surface; }
@@ -61,7 +61,7 @@ class AttackView(Vertical):
             "dim = covered, not seen[/]",
             id="attack-note",
         )
-        with Horizontal(id="tactics"):
+        with HorizontalScroll(id="tactics"):
             for tactic, cells in self.columns.items():
                 fired = sum(1 for c in cells if c.detections)
                 with Vertical(classes="tactic"):
@@ -70,6 +70,15 @@ class AttackView(Vertical):
                         classes="panel-header",
                     )
                     yield OptionList(*(_option(c) for c in cells), id=f"tactic-{tactic}")
+
+    def on_resize(self, event: events.Resize) -> None:
+        """Share the width between the tactics; scroll sideways when they do not fit
+        (with Sigma rules loaded all 14 tactics can be present)."""
+        columns = list(self.query(".tactic"))
+        if columns:
+            width = max(MIN_COLUMN, event.size.width // len(columns))
+            for column in columns:
+                column.styles.width = width
 
     def action_move(self, delta: int) -> None:
         lists = list(self.query(OptionList))
@@ -88,16 +97,18 @@ class AttackView(Vertical):
 
 
 def _option(cell: Cell) -> Option:
-    """Severity marker in colour, the ID and count, then the name on its own line."""
+    """Severity marker in colour, the ID and count, then the name on its own line.
+
+    Sigma tags carry only technique IDs; a name is shown when Vigil knows it."""
     t = cell.technique
     if cell.detections and cell.worst is not None:
         prompt = Text.assemble(
             (f"{SEVERITY_ICON[cell.worst]} ", SEVERITY_COLOUR[cell.worst]),
             (t.id, "bold"),
             f"  ({cell.detections})\n",
-            t.name,
-            "\n",
+            (t.name + "\n") if t.name else "",
         )
     else:
-        prompt = Text.assemble(("· ", "dim"), (t.id, "dim"), "\n", (t.name, "dim"), "\n")
+        name = (t.name + "\n", "dim") if t.name else ""
+        prompt = Text.assemble(("· ", "dim"), (t.id, "dim"), "\n", name)
     return Option(prompt, id=t.id)

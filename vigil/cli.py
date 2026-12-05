@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections import Counter
 from datetime import timedelta
 from pathlib import Path
 from typing import Annotated, Any
@@ -21,7 +22,7 @@ from vigil.models import Detection, Incident, Severity
 from vigil.parsing import FileStats, find_evtx_files
 from vigil.parsing.notable import NOTABLE_EVENTS
 from vigil.report import build_report, render_html, render_markdown
-from vigil.rules import BUILTIN_DIR, Rule, RuleError, load_rules
+from vigil.rules import BUILTIN_DIR, Rule, RuleError, SigmaLoad, load_rules, load_sigma
 from vigil.rules.loader import parse_window
 from vigil.scan import ScanResult, run_scan
 from vigil.text import short
@@ -51,6 +52,13 @@ RulesOption = Annotated[
 NoBuiltinOption = Annotated[
     bool, typer.Option("--no-builtin", help="Do not load the built-in rules.")
 ]
+SigmaOption = Annotated[
+    list[Path] | None,
+    typer.Option(
+        "--sigma",
+        help="Sigma rule file or folder, e.g. a clone of SigmaHQ's rules/windows (repeatable).",
+    ),
+]
 
 
 @app.callback()
@@ -73,6 +81,7 @@ def scan(
     path: Annotated[Path, typer.Argument(help="An .evtx file or a folder of them.")],
     rules: RulesOption = None,
     no_builtin: NoBuiltinOption = False,
+    sigma: SigmaOption = None,
     min_severity: Annotated[
         str,
         typer.Option(
@@ -102,7 +111,7 @@ def scan(
     except (ValueError, RuleError) as exc:
         err_console.print(f"[red]{exc}[/]")
         raise typer.Exit(2) from None
-    loaded = _load_rules_or_exit(rules, no_builtin)
+    loaded = _load_rules_or_exit(rules, no_builtin, sigma)
 
     result = _scan_with_progress(path, loaded, window)
 
@@ -137,6 +146,7 @@ def report(
     ] = False,
     rules: RulesOption = None,
     no_builtin: NoBuiltinOption = False,
+    sigma: SigmaOption = None,
     min_severity: Annotated[
         str,
         typer.Option(
@@ -160,7 +170,7 @@ def report(
         raise typer.Exit(2) from None
     as_html = html or (output is not None and output.suffix.lower() in {".html", ".htm"})
     target = output or Path("report.html" if as_html else "report.md")
-    loaded = _load_rules_or_exit(rules, no_builtin)
+    loaded = _load_rules_or_exit(rules, no_builtin, sigma)
     result = _scan_with_progress(path, loaded, window)
     built = build_report(result, path, floor=floor, window=incident_window)
     target.write_text(render_html(built) if as_html else render_markdown(built), encoding="utf-8")
@@ -177,6 +187,7 @@ def tui(
     ] = None,
     rules: RulesOption = None,
     no_builtin: NoBuiltinOption = False,
+    sigma: SigmaOption = None,
     incident_window: Annotated[
         str,
         typer.Option(
@@ -191,7 +202,7 @@ def tui(
     except RuleError as exc:
         err_console.print(f"[red]{exc}[/]")
         raise typer.Exit(2) from None
-    loaded = _load_rules_or_exit(rules, no_builtin)
+    loaded = _load_rules_or_exit(rules, no_builtin, sigma)
     from vigil.tui import VigilApp  # Textual loads only when the UI is used
 
     VigilApp(loaded, path, incident_window=window).run()
@@ -201,33 +212,64 @@ def tui(
 def rules_command(
     rules: RulesOption = None,
     no_builtin: NoBuiltinOption = False,
+    sigma: SigmaOption = None,
+    skipped: Annotated[
+        bool, typer.Option("--skipped", help="With --sigma: list every skipped Sigma file.")
+    ] = False,
 ) -> None:
-    """List the loaded rules, or show why a rule file is invalid."""
-    loaded = _load_rules_or_exit(rules, no_builtin)
-    table = Table(title=f"{len(loaded)} rules", title_justify="left")
-    table.add_column("ID", style="cyan", no_wrap=True)
-    table.add_column("Severity")
-    table.add_column("Type")
-    table.add_column("ATT&CK", no_wrap=True)
-    table.add_column("Title")
-    for rule in sorted(loaded, key=lambda r: (-r.severity, r.id)):
-        table.add_row(
-            rule.id,
-            _severity(rule.severity),
-            rule.kind,
-            ", ".join(t.id for t in rule.techniques),
-            rule.title,
-        )
-    console.print(table)
+    """List the loaded rules, or show why a rule file is invalid.
+
+    With --sigma, Sigma rules are summarised (there can be thousands) and the rules
+    that cannot be run are counted by reason.
+    """
+    native = _load_native_or_exit(rules, no_builtin, allow_none=bool(sigma))
+    if native:
+        table = Table(title=f"{len(native)} rules", title_justify="left")
+        table.add_column("ID", style="cyan", no_wrap=True)
+        table.add_column("Severity")
+        table.add_column("Type")
+        table.add_column("ATT&CK", no_wrap=True)
+        table.add_column("Title")
+        for rule in sorted(native, key=lambda r: (-r.severity, r.id)):
+            table.add_row(
+                rule.id,
+                _severity(rule.severity),
+                rule.kind,
+                ", ".join(t.id for t in rule.techniques),
+                rule.title,
+            )
+        console.print(table)
+    if sigma:
+        _print_sigma_load(_load_sigma_or_exit(sigma), skipped)
 
 
 # --------------------------------------------------------------------------- helpers
 
 
-def _load_rules_or_exit(extra: list[Path] | None, no_builtin: bool) -> list[Rule]:
+def _load_rules_or_exit(
+    extra: list[Path] | None, no_builtin: bool, sigma: list[Path] | None = None
+) -> list[Rule]:
+    loaded = _load_native_or_exit(extra, no_builtin, allow_none=bool(sigma))
+    if sigma:
+        result = _load_sigma_or_exit(sigma)
+        loaded += result.rules
+        note = (
+            f"; {len(result.skipped)} skipped (vigil rules --sigma ... shows why)"
+            if result.skipped
+            else ""
+        )
+        err_console.print(f"[dim]sigma: {len(result.rules)} rules loaded{note}[/]")
+    return loaded
+
+
+def _load_native_or_exit(
+    extra: list[Path] | None, no_builtin: bool, allow_none: bool
+) -> list[Rule]:
     paths = ([] if no_builtin else [BUILTIN_DIR]) + list(extra or [])
     if not paths:
-        err_console.print("[red]No rules: --no-builtin given without --rules[/]")
+        if allow_none:
+            return []
+        err_console.print("[red]No rules: --no-builtin given without --rules or --sigma[/]")
         raise typer.Exit(2)
     loaded, errors = load_rules(paths)
     if errors:
@@ -236,6 +278,61 @@ def _load_rules_or_exit(extra: list[Path] | None, no_builtin: bool) -> list[Rule
             err_console.print(f"[red]rule error:[/] {error}")
         raise typer.Exit(2)
     return loaded
+
+
+def _load_sigma_or_exit(paths: list[Path]) -> SigmaLoad:
+    missing = [p for p in paths if not p.exists()]
+    if missing:
+        err_console.print(f"[red]Sigma path not found:[/] {', '.join(map(str, missing))}")
+        raise typer.Exit(2)
+    result = load_sigma(paths)
+    if not result.rules and not result.skipped:
+        err_console.print(f"[red]No .yml Sigma rules in[/] {', '.join(map(str, paths))}")
+        raise typer.Exit(2)
+    return result
+
+
+def _print_sigma_load(result: SigmaLoad, list_skipped: bool) -> None:
+    by_level = Counter(dict(r.meta).get("Level", "?") for r in result.rules)
+    levels = ", ".join(
+        f"{by_level[level]} {level}"
+        for level in ("critical", "high", "medium", "low", "informational")
+        if by_level[level]
+    )
+    console.print(
+        f"[bold]Sigma:[/] {result.files} files, [green]{len(result.rules)} rules loaded[/] "
+        f"({levels}), [yellow]{len(result.skipped)} skipped[/]"
+    )
+    sources = Counter(dict(r.meta).get("Logsource", "?") for r in result.rules)
+    table = Table(title="Loaded, by logsource", title_justify="left")
+    table.add_column("Logsource")
+    table.add_column("Rules", justify="right")
+    for name, count in sources.most_common(12):
+        table.add_row(name, str(count))
+    if len(sources) > 12:
+        rest = sum(count for _name, count in sources.most_common()[12:])
+        table.add_row(f"[dim]{len(sources) - 12} more logsources[/]", str(rest))
+    console.print(table)
+    if not result.skipped:
+        return
+    table = Table(title="Skipped, by reason", title_justify="left")
+    table.add_column("Rules", justify="right")
+    table.add_column("Reason")
+    table.add_column("For example")
+    for reason, count in result.reasons():
+        examples = [s.path.name for s in result.skipped if s.reason == reason][:2]
+        table.add_row(str(count), escape(reason), escape(", ".join(examples)))
+    console.print(table)
+    if list_skipped:
+        table = Table(title="Skipped files", title_justify="left")
+        table.add_column("File")
+        table.add_column("Reason")
+        table.add_column("Detail", overflow="fold")
+        for item in sorted(result.skipped, key=lambda s: (s.reason, str(s.path))):
+            table.add_row(escape(str(item.path)), escape(item.reason), escape(item.detail))
+        console.print(table)
+    else:
+        console.print("[dim]--skipped lists every skipped file with the detail[/]")
 
 
 def _scan_with_progress(path: Path, rules: list[Rule], window: timedelta) -> ScanResult:
@@ -335,7 +432,7 @@ def _print_detections(detections: list[Detection], rule_count: int, floor: Sever
     table.add_column("First seen (UTC)", no_wrap=True)
     table.add_column("Last seen", no_wrap=True)
     table.add_column("Severity")
-    table.add_column("Rule", style="cyan", no_wrap=True)
+    table.add_column("Rule", style="cyan", no_wrap=True, overflow="ellipsis", max_width=44)
     table.add_column("ATT&CK", no_wrap=True)
     table.add_column("Host")
     table.add_column("Accounts")
@@ -347,7 +444,7 @@ def _print_detections(detections: list[Detection], rule_count: int, floor: Sever
             d.first_seen.strftime("%Y-%m-%d %H:%M:%S"),
             _last_seen(d),
             _severity(d.severity),
-            d.rule.id,
+            escape(d.rule.label),
             ", ".join(t.id for t in d.rule.techniques),
             ", ".join(d.hosts),
             _short_list(d.users),
@@ -419,7 +516,7 @@ def _print_timeline(incident: Incident) -> None:
     )
     table.add_column("Time (UTC)", no_wrap=True)
     table.add_column("Severity")
-    table.add_column("Rule", style="cyan", no_wrap=True)
+    table.add_column("Rule", style="cyan", no_wrap=True, overflow="ellipsis", max_width=44)
     table.add_column("Tactic", no_wrap=True)
     table.add_column("Host")
     table.add_column("Accounts")
@@ -429,7 +526,7 @@ def _print_timeline(incident: Incident) -> None:
         table.add_row(
             d.first_seen.strftime("%Y-%m-%d %H:%M:%S"),
             _severity(d.severity),
-            d.rule.id,
+            escape(d.rule.label),
             "[dim]preceding activity[/]" if incident.precedes(d) else d.rule.primary_tactic,
             ", ".join(d.hosts),
             _short_list(d.users),
@@ -513,6 +610,7 @@ def incident_dict(incident: Incident, ids: dict[int, str]) -> dict[str, Any]:
                 "time": d.first_seen.isoformat(),
                 "detection": ids[id(d)],
                 "rule_id": d.rule.id,
+                "source": d.rule.source,
                 "severity": d.severity.label,
                 "tactic": d.rule.primary_tactic,
                 "preceding_activity": incident.precedes(d),
@@ -529,8 +627,10 @@ def incident_dict(incident: Incident, ids: dict[int, str]) -> dict[str, Any]:
 def detection_dict(d: Detection, detection_id: str | None = None) -> dict[str, Any]:
     return {
         "id": detection_id,
-        "rule_id": d.rule.id,
+        "source": d.rule.source,
+        "rule_id": d.rule.id,  # the Sigma rule's UUID when the source is "sigma"
         "title": d.rule.title,
+        "label": d.rule.label,
         "severity": d.severity.label,
         "techniques": [
             {"id": t.id, "name": t.name, "tactics": list(t.tactics)} for t in d.rule.techniques

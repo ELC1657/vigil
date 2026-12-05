@@ -44,7 +44,16 @@ class Engine:
         # Matching events are remembered so a second copy is not counted again.
         self._first_copy: dict[tuple[str, str, int, str], Event] = {}
         self._copies: dict[int, list[str]] = defaultdict(list)  # id(event) -> other files
+        # Sigma rules come in thousands; their own index narrows them down per event.
+        sigma = [r for r in self.rules if r.source == "sigma"]
+        self._sigma = None
+        if sigma:
+            from vigil.rules.sigma import SigmaIndex
+
+            self._sigma = SigmaIndex(sigma)
         for rule in self.rules:
+            if rule.source == "sigma":
+                continue
             ids = _event_ids(rule)
             if ids is None:
                 self._any_event.append(rule)
@@ -56,7 +65,11 @@ class Engine:
         """Offer one event to every relevant rule. Returns True if any rule used it."""
         matches = [
             (rule, step, reasons)
-            for rule in (*self._by_event_id.get(event.event_id, ()), *self._any_event)
+            for rule in (
+                *self._by_event_id.get(event.event_id, ()),
+                *self._any_event,
+                *(self._sigma.candidates(event) if self._sigma is not None else ()),
+            )
             for step, selector in enumerate(rule.logic.selectors)
             if (reasons := selector.test(event)) is not None
         ]

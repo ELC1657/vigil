@@ -119,7 +119,7 @@ def story(incident: Incident) -> str:
     """
     steps: list[tuple[str, int]] = []  # (label, how many in a row)
     for detection in incident.detections:
-        label = detection.rule.id
+        label = detection.rule.label
         if incident.precedes(detection):
             label += " (preceding activity)"
         if steps and steps[-1][0] == label:
@@ -135,7 +135,7 @@ def _make_incident(detections: list[Detection], link_counts: Counter[str]) -> In
     tactics: list[str] = []
     for detection in detections:
         tactic = detection.rule.primary_tactic
-        if not any(p is detection for p in preceding) and tactic not in tactics:
+        if tactic and tactic not in tactics and not any(p is detection for p in preceding):
             tactics.append(tactic)
 
     base = max(d.severity for d in detections)
@@ -154,10 +154,10 @@ def _make_incident(detections: list[Detection], link_counts: Counter[str]) -> In
         d for d in detections if d.rule.covers_tracks and not any(p is d for p in preceding)
     ]
     if covering:
-        reason += f"; {covering[0].rule.id} after the activity (covering tracks)"
+        reason += f"; {covering[0].rule.label} after the activity (covering tracks)"
     if preceding:
         reason += (
-            f"; {preceding[0].rule.id} before the activity (preceding activity, "
+            f"; {preceding[0].rule.label} before the activity (preceding activity, "
             "not counted toward the raise)"
         )
 

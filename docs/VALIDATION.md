@@ -7,7 +7,7 @@ on hits nobody has reviewed.
 
 - Dataset: [sbousseaden/EVTX-ATTACK-SAMPLES](https://github.com/sbousseaden/EVTX-ATTACK-SAMPLES) (master branch), 278 files, 37,364 events
 - Rules: 16 built-in, 12 of them fire on at least one sample
-- Generated: 2026-12-04
+- Generated: 2026-12-05
 
 **How to read this.** *Fires on* lists every sample file a rule produced
 detections for. *Expected* means the file records the technique the rule is

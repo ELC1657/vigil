@@ -24,6 +24,10 @@ order, and how sure are we?". Vigil answers those offline, from the files alone:
   false-positive notes, and every rule is checked against public attack recordings:
   [docs/VALIDATION.md](docs/VALIDATION.md) lists what fires, what is a false
   positive and what is missed, with the reason for each.
+- **Community rules too.** `--sigma` runs [SigmaHQ](https://github.com/SigmaHQ/sigma)
+  rules next to the built-in ones (2,406 of the 2,427 Windows rules load), always
+  marked as Sigma, with the ones it cannot run listed and explained instead of
+  silently dropped.
 
 ## Install
 
@@ -55,6 +59,15 @@ vigil rules                                                     # list the loade
 On the samples: 278 files, 37,364 events, 55 detections and 8 incidents, in about
 a second.
 
+With the SigmaHQ Windows rules as well (see [Sigma rules](#sigma-rules)):
+
+```bash
+python scripts/get_samples.py --sigma                                         # also SigmaHQ, pinned commit
+vigil rules --sigma samples/sigma/rules/windows                               # what loads, what is skipped and why
+vigil tui samples/EVTX-ATTACK-SAMPLES --sigma samples/sigma/rules/windows     # built-in + 2,406 Sigma rules
+vigil scan samples/EVTX-ATTACK-SAMPLES --no-builtin --sigma samples/sigma/rules/windows  # Sigma only
+```
+
 ## The terminal UI
 
 ![The dashboard](docs/dashboard.png)
@@ -85,7 +98,7 @@ responsive on large log sets. Enter then opens five tabs:
 | | `q` | Quit |
 | Text boxes | `Esc` | Back to the table under the box |
 | Load screen | `Enter` / `Ctrl+R` | Scan the path; Enter again opens the dashboard |
-| Detections | `f` | Filter: `sev:high rule:lsass host:pc04 tech:T1003 tactic:persistence user:admin -host:dc01` |
+| Detections | `f` | Filter: `sev:high rule:lsass host:pc04 tech:T1003 tactic:persistence user:admin -host:dc01 source:sigma` |
 | | `s` / `r` | Cycle the sort column / reverse it (or click a header) |
 | | `Enter` | Detection detail |
 | Detection detail | `n` / `p` | Next / previous event |
@@ -291,6 +304,88 @@ several hosts can be loaded in any order.
 "Low" rules record activity that is normal on its own but meaningful next to other
 detections; incidents are where they are weighed.
 
+## Sigma rules
+
+[Sigma](https://sigmahq.io) is the common format for community detection rules.
+`--sigma <file-or-folder>` (repeatable, on `scan`, `report`, `tui` and `rules`)
+loads Sigma rules next to the built-in ones; add `--no-builtin` for Sigma only.
+Vigil reads the YAML itself: there is no conversion step and no SIEM backend.
+
+```bash
+python scripts/get_samples.py --sigma      # SigmaHQ rules/windows at the commit pinned in the script
+vigil rules --sigma samples/sigma/rules/windows --skipped
+vigil report samples/EVTX-ATTACK-SAMPLES --sigma samples/sigma/rules/windows --html -o report.html
+```
+
+**Telling them apart.** Every detection from a Sigma rule is shown as
+`sigma: <rule title>` in the tables, incident stories, the UI and both reports.
+In `--json` each detection has `"source": "builtin"` or `"sigma"`, and for Sigma
+`rule_id` is the Sigma rule's UUID. The detail view shows the Sigma ID, author,
+status, level, logsource, condition, file, false positives and references, and
+the detections filter takes `source:sigma` or `source:builtin`.
+
+**What is mapped:**
+
+| Sigma | Vigil |
+|---|---|
+| `level` | informational and low → low; medium, high, critical as they are |
+| `tags` | `attack.tNNNN[.NNN]` → ATT&CK techniques; tactic tags (`attack.credential-access`, `attack.stealth`, ...) → their tactics, for every technique of the rule |
+| `falsepositives`, `references`, `description`, `author`, `status` | the detail view and reports |
+| Log-clearing rules (T1070.001 / T1685.005) | treated like the built-in `event-log-cleared`: [preceding activity or covering tracks](#incidents) depending on order |
+| `status: deprecated` or `unsupported` | skipped |
+
+**Logsources** (`product: windows`):
+
+| Logsource | Events |
+|---|---|
+| `process_creation` | Sysmon 1 **and** Security 4688, with Sysmon names mapped to 4688 ones: `Image`→`NewProcessName`, `ParentImage`→`ParentProcessName`, `ProcessId`→`NewProcessId`, `ParentProcessId`→`ProcessId`, `User`→`SubjectUserName`, `LogonId`→`SubjectLogonId` |
+| `process_access`, `image_load`, `driver_load`, `network_connection`, `dns_query`, `file_event`, `file_change`, `file_delete`, `create_remote_thread`, `raw_access_thread`, `pipe_created`, `wmi_event`, `create_stream_hash`, `process_tampering`, ... | the matching Sysmon event (10, 7, 6, 3, 22, 11, 2, 23/26, 8, 9, 17/18, 19-21, 15, 25) |
+| `registry_event`, `registry_add`, `registry_delete`, `registry_set`, `registry_rename` | Sysmon 12/13/14, `registry_add` and `registry_delete` narrowed by `EventType` |
+| `ps_script`, `ps_module`, `ps_classic_start`, `ps_classic_provider_start`, `ps_classic_script` | PowerShell 4104, 4103; Windows PowerShell 400, 600, 800 |
+| `service: security`, `system`, `application`, `sysmon`, `powershell`, `windefend`, `taskscheduler`, `wmi`, `bits-client`, `codeintegrity-operational`, `firewall-as`, ... (35 services) | that event log channel |
+
+**Detection logic:** selections as a map (AND), a list of maps (OR) or a list of
+keywords (searched in every field); values single or as a list, `null`, numbers
+and booleans; wildcards `*` and `?` with Sigma's backslash escaping; the modifiers
+`contains`, `startswith`, `endswith`, `all`, `windash`, `cased`, `exists`, `re`
+(with `i`, `m`, `s`) and `cidr`; conditions with `and`, `or`, `not`, parentheses,
+`1 of selection_*`, `all of selection_*`, `1 of them` and `all of them`. Matching
+is case-insensitive except for `re` and `cased`, as in Sigma.
+
+**Skipped, never half-run.** A rule using anything else is skipped and counted by
+reason, and a broken file never stops a scan. `vigil rules --sigma PATH` prints how
+many loaded, how many were skipped, and the reasons by count (`--skipped` lists
+every file). For the pinned SigmaHQ commit:
+
+| Skipped | Reason |
+|---:|---|
+| 7 | `base64offset` modifier |
+| 7 | `file_access` logsource (no Windows log Vigil reads records it) |
+| 3 | `fieldref` modifier |
+| 1 each | a keyword with `re`, the `ldap` service, `file_rename`, a rule with no category or service |
+
+**Speed.** Thousands of rules cannot each look at every event. Rules are indexed
+by the channel and event ID their logsource reads, and a rule whose condition
+requires a file name (`Image|endswith: '\rundll32.exe'` or `OriginalFileName:
+'RUNDLL32.EXE'`) is only offered events with that name; lists of values are
+checked in one step (a set lookup, `str.endswith` with a tuple, one regex). On
+the samples, the full Windows set loads in about 1.3 s and scans 37,364 events
+in about 2.7 s (the built-in rules alone: under a second).
+
+**Validation.** [docs/SIGMA_VALIDATION.md](docs/SIGMA_VALIDATION.md), generated by
+`scripts/validate_sigma.py`, runs the pinned SigmaHQ Windows rules over the samples:
+343 rules fire, on 204 of the 278 files. Sigma catches **12 of the 27 known misses**
+of the built-in rules with a rule for the same technique, for example the
+rdrleakdiag LSASS dump (a command-line rule), Startup-folder persistence, the
+User Shell Folders change, `schtasks /create` without a 4698, a modified
+scheduled task, and the MSSQL login failures. The report also lists the noisiest
+rules. Unlike the built-in rules, the Sigma hits are not reviewed one by one.
+
+**Overlap.** When a built-in and a Sigma rule cover the same thing, both fire and
+both are shown (a cleared Security log appears as `event-log-cleared` and
+`sigma: Security Eventlog Cleared`). Sigma rates that log clear high, the built-in
+rule low: levels are the rule author's, Vigil does not change them.
+
 ## Validation
 
 Every rule has unit tests with events that must and must not match. The rules are
@@ -341,8 +436,10 @@ flowchart LR
     files[".evtx files"] --> reader["parsing.reader<br/>stream records"]
     reader --> normalise["parsing.normalise<br/>Event model"]
     yaml["rule YAML<br/>built-in + --rules"] --> loader["rules.loader<br/>strict validation"]
-    normalise --> engine["engine<br/>single · threshold · sequence"]
+    sigmayaml["Sigma YAML<br/>--sigma"] --> sigma["rules.sigma<br/>logsources · modifiers · conditions<br/>skip + report the rest"]
+    normalise --> engine["engine<br/>single · threshold · sequence<br/>+ Sigma index"]
     loader --> engine
+    sigma --> engine
     engine --> post["engine.postprocess<br/>suppress · merge · group repeats · details"]
     post --> incidents["incidents.grouping<br/>link entities · order · severity · IDs"]
     normalise --> summary["parsing.summary<br/>hosts · channels · notable events"]
@@ -367,6 +464,7 @@ pytest                                       # all tests; sample tests skip with
 pytest -m "not samples"                      # what CI runs
 ruff check . && ruff format --check .
 python scripts/validate_samples.py --check   # rebuild docs/VALIDATION.md, fail on regressions
+python scripts/validate_sigma.py             # rebuild docs/SIGMA_VALIDATION.md (needs get_samples.py --sigma)
 python scripts/make_demo_tape.py && vhs docs/demo.tape   # rebuild the GIF and screenshots
 ```
 
@@ -399,6 +497,19 @@ right incident even if rule changes move it in the list.
 - **The UI holds every event in memory** so search can cover all of them. A few
   hundred MB of logs is fine; for much more, use `vigil scan` or `vigil report`,
   which stream.
+- **Sigma support is a subset.** Not supported, so those rules are skipped and
+  listed: correlation rules and aggregations (`| count()`, `timeframe`, `near`);
+  the modifiers `base64`, `base64offset`, `utf16le`/`utf16be`/`wide`, `fieldref`,
+  `expand` and the numeric and time comparisons (`lt`, `gt`, ...); non-Windows
+  products; and Windows logsources without a log Vigil reads (`file_access`,
+  `file_rename`, `ldap`, ...). Field mapping exists only for process creation in
+  Security 4688; every other category needs Sysmon. Even there, 4688 lacks
+  `OriginalFileName`, hashes and `IntegrityLevel` in Sysmon's form, and logs
+  `SubjectUserName` without the domain, so some rules match only Sysmon.
+- **Sigma rules are unreviewed and noisier.** The community rules were not
+  reviewed against these samples the way the built-in rules were, and with all of
+  them loaded incidents grow larger (119 on the samples instead of 8). Sigma tags
+  carry no technique names, so techniques Vigil does not know show as IDs only.
 - **Only `.evtx`.** JSON exports such as OTRF Security-Datasets need their own
   reader into the same event model.
 - **Validated on public lab datasets**, not on production logs, which are larger

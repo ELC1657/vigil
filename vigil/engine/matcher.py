@@ -15,6 +15,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from enum import StrEnum
+from typing import Protocol
 
 from vigil.models import Event
 
@@ -135,6 +136,16 @@ class Selector:
     def describe(self) -> str:
         blocks = ["; ".join(c.describe() for c in block.conditions) for block in self.match]
         return blocks[0] if len(blocks) == 1 else " OR ".join(f"({b})" for b in blocks)
+
+
+class EventTest(Protocol):
+    """What a single-event rule needs: a Vigil ``Selector`` or a compiled Sigma rule."""
+
+    def test(self, event: Event) -> list[str] | None: ...
+
+    def event_ids(self) -> frozenset[int] | None: ...
+
+    def describe(self) -> str: ...
 
 
 def _explain(condition: Condition, value: str | None) -> str:

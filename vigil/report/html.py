@@ -10,7 +10,7 @@ from pathlib import Path
 
 from vigil.models import Detection, Severity
 from vigil.report.model import DETAILS_LENGTH, IncidentSection, Report
-from vigil.text import channel_short, clip, event_summary, span, stamp
+from vigil.text import channel_short, clip, event_summary, rule_count, span, stamp
 
 CSS = """
 :root {
@@ -118,7 +118,7 @@ def _header(r: Report, title: str) -> str:
         f"<header><h1>{escape(title.upper())}</h1>"
         f'<div class="meta">Source <code>{escape(r.source)}</code>. Generated '
         f"{r.generated:%Y-%m-%d %H:%M} UTC by Vigil {escape(r.version)} with "
-        f"{len(r.result.rules)} rules.{escape(floor)}</div>"
+        f"{rule_count(r.result.rules)}.{escape(floor)}</div>"
         '<nav><a href="#summary">Summary</a><a href="#incidents">Incidents</a>'
         '<a href="#detections">Detections</a><a href="#attack">ATT&amp;CK</a>'
         '<a href="#limitations">Limitations</a></nav></header>'
@@ -195,7 +195,7 @@ def _incident(section: IncidentSection) -> str:
         css = ' class="preceding"' if row.preceding else ""
         if row.event is None:
             rows.append(
-                f"<tr{css}><td></td><td></td><td>{escape(row.detection.rule.id)}{tag}</td>"
+                f"<tr{css}><td></td><td></td><td>{escape(row.detection.rule.label)}{tag}</td>"
                 f'<td></td><td></td><td class="muted">… {row.hidden} more events of this '
                 "detection</td></tr>"
             )
@@ -204,7 +204,7 @@ def _incident(section: IncidentSection) -> str:
         rows.append(
             f'<tr{css}><td class="time">{stamp(row.when)}</td>'
             f"<td>{sev(row.detection.severity)}</td>"
-            f"<td>{escape(row.detection.rule.id)}{tag}</td><td>{e.event_id}</td>"
+            f"<td>{escape(row.detection.rule.label)}{tag}</td><td>{e.event_id}</td>"
             f"<td>{escape(e.computer.split('.')[0])}</td>"
             f'<td class="wrap">{escape(event_summary(e, 160))}</td></tr>'
         )
@@ -246,7 +246,7 @@ def _detection_row(d: Detection) -> str:
     last = "" if d.last_seen == d.first_seen else stamp(d.last_seen)
     return (
         f"<tr><td>{stamp(d.first_seen)}</td><td>{last}</td>"
-        f"<td>{sev(d.severity)}</td><td>{escape(d.rule.id)}</td>"
+        f"<td>{sev(d.severity)}</td><td>{escape(d.rule.label)}</td>"
         f"<td>{escape(', '.join(t.id for t in d.rule.techniques))}</td>"
         f"<td>{escape(', '.join(h.split('.')[0] for h in d.hosts))}</td>"
         f"<td>{escape(', '.join(d.users))}</td>"

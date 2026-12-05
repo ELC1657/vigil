@@ -15,7 +15,9 @@ from textual.widgets import DataTable, Static
 
 from vigil.incidents import ESCALATE_AT, story
 from vigil.models import Incident
+from vigil.text import short
 from vigil.tui.detail import DetectionScreen
+from vigil.tui.detections import RULE_WIDTH
 from vigil.tui.format import event_summary, severity_text, short_host, short_list, span
 
 MAX_EVENTS_PER_DETECTION = 50  # a 500-account spray would drown the rest of the story
@@ -117,7 +119,9 @@ class IncidentsView(Horizontal):
             self._rows[key] = (di, max(ei, 0))
             if event is None:
                 what = Text(f"… {-ei} more events of this detection (Enter to see all)", "dim")
-                timeline.add_row("", "", detection.rule.id, "", "", what, key=key)
+                timeline.add_row(
+                    "", "", short(detection.rule.label, RULE_WIDTH), "", "", what, key=key
+                )
                 continue
             what = escape(event_summary(event))
             if incident.precedes(detection):
@@ -125,7 +129,10 @@ class IncidentsView(Horizontal):
             timeline.add_row(
                 when.strftime("%Y-%m-%d %H:%M:%S"),
                 severity_text(detection.severity),
-                Text(detection.rule.id, style="dim" if incident.precedes(detection) else "bold"),
+                Text(
+                    short(detection.rule.label, RULE_WIDTH),
+                    style="dim" if incident.precedes(detection) else "bold",
+                ),
                 str(event.event_id),
                 short_host(event.computer),
                 what,

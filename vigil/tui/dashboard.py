@@ -14,6 +14,7 @@ from vigil.incidents import story
 from vigil.incidents.entities import is_noisy_account
 from vigil.models import Detection, Severity
 from vigil.scan import ScanResult
+from vigil.text import rule_count
 from vigil.tui.format import channel_short, severity_text, short_host, stamp
 
 TOP = 8
@@ -101,7 +102,7 @@ class Dashboard(VerticalScroll, can_focus=True):
         channels = ", ".join(channel_short(c) for c, _ in summary.channels.most_common(3))
         table.add_row("Channels", f"{len(summary.channels)}  [dim]{channels}[/]")
         fired = len({d.rule.id for d in self.result.detections})
-        table.add_row("Rules", f"{len(self.result.rules)} loaded, {fired} fired")
+        table.add_row("Rules", f"{rule_count(self.result.rules)} loaded, {fired} fired")
         return table
 
     def _incident_table(self) -> Table | Text:

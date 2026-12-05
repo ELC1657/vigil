@@ -36,6 +36,9 @@ TACTICS = (
     "persistence",
     "privilege-escalation",
     "defense-evasion",
+    # Newer ATT&CK releases split defense-evasion into these two; SigmaHQ uses them.
+    "stealth",
+    "defense-impairment",
     "credential-access",
     "discovery",
     "lateral-movement",

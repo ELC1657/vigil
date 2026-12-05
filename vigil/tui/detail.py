@@ -98,8 +98,9 @@ class DetectionScreen(Screen[None]):
         d, rule = self.detection, self.detection.rule
         yield Header(show_clock=True)
         with VerticalScroll(classes="detail-body", id="scroll"):
+            source = f"  sigma {rule.id}" if rule.source == "sigma" else "  " + rule.id
             title = Text.assemble(
-                severity_text(d.severity), "  ", (rule.title, "bold"), ("  " + rule.id, "dim")
+                severity_text(d.severity), "  ", (rule.title, "bold"), (source, "dim")
             )
             yield body(title)
             yield section("Summary")
@@ -110,6 +111,12 @@ class DetectionScreen(Screen[None]):
             yield body(escape(" ".join(rule.description.split())))
             yield section("False positives")
             yield body("\n".join(f"• {escape(fp)}" for fp in rule.false_positives) or "-")
+            if rule.meta:
+                yield section("Rule")
+                yield body(_meta_table(rule.meta))
+            if rule.references:
+                yield section("References")
+                yield body("\n".join(f"• {escape(ref)}" for ref in rule.references))
             yield section("", id="event-header")
             yield body("", id="event-fields")
             yield section("Raw event")
@@ -117,7 +124,7 @@ class DetectionScreen(Screen[None]):
         yield Footer()
 
     def on_mount(self) -> None:
-        self.title = f"VIGIL  >  {self.detection.rule.id}"
+        self.title = f"VIGIL  >  {self.detection.rule.label}"
         self._show_event()
 
     def _summary(self) -> Table:
@@ -134,7 +141,8 @@ class DetectionScreen(Screen[None]):
         if d.details:
             table.add_row("Details", escape(d.details))
         for t in d.rule.techniques:
-            table.add_row("ATT&CK", f"{t.id} {escape(t.name)}  [dim]({', '.join(t.tactics)})[/]")
+            tactics = f"  [dim]({', '.join(t.tactics)})[/]" if t.tactics else ""
+            table.add_row("ATT&CK", f"{t.id} {escape(t.name)}{tactics}")
             table.add_row("", f"[dim]{t.url}[/]")
         if d.also_seen_in:
             table.add_row("Also in", ", ".join(Path(f).name for f in d.also_seen_in))
@@ -197,7 +205,7 @@ class EventScreen(Screen[None]):
             yield body(
                 Group(
                     *(
-                        Text.assemble(severity_text(d.severity), "  ", d.rule.id)
+                        Text.assemble(severity_text(d.severity), "  ", d.rule.label)
                         for d in self.detections
                     )
                 )
@@ -230,3 +238,13 @@ def _read_raw(event: Event) -> dict[str, Any] | None:
     if event.record_id is None or not event.source_file:
         return None
     return fetch_raw(Path(event.source_file), [event.record_id]).get(event.record_id)
+
+
+def _meta_table(meta: tuple[tuple[str, str], ...]) -> Table:
+    """Where the rule comes from: for Sigma rules the ID, author, status, logsource."""
+    table = Table.grid(padding=(0, 2))
+    table.add_column(style="bold", no_wrap=True)
+    table.add_column(overflow="fold")
+    for name, value in meta:
+        table.add_row(name, escape(value))
+    return table

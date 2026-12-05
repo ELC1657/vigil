@@ -24,8 +24,8 @@ COLUMNS: dict[str, tuple[str, Callable[[Detection], Any]]] = {
     "first": ("First seen (UTC)", lambda d: d.first_seen),
     "last": ("Last seen", lambda d: d.last_seen),
     "sev": ("Severity", lambda d: (d.severity, d.first_seen)),
-    "rule": ("Rule", lambda d: d.rule.id),
-    "attack": ("ATT&CK", lambda d: d.rule.techniques[0].id),
+    "rule": ("Rule", lambda d: d.rule.label.casefold()),
+    "attack": ("ATT&CK", lambda d: d.rule.techniques[0].id if d.rule.techniques else ""),
     "host": ("Host", lambda d: ",".join(d.hosts).lower()),
     "accounts": ("Accounts", lambda d: ",".join(d.users).lower()),
     "hits": ("Hits", lambda d: (d.occurrences, len(d.events))),
@@ -33,6 +33,7 @@ COLUMNS: dict[str, tuple[str, Callable[[Detection], Any]]] = {
 }
 SORT_CYCLE = ("first", "sev", "rule", "attack", "host", "hits")
 DETAILS_WIDTH = 50
+RULE_WIDTH = 44  # Sigma titles can be long; the detail view has the full title
 
 
 class DetectionsView(Vertical):
@@ -130,7 +131,7 @@ class DetectionsView(Vertical):
                 stamp(d.first_seen),
                 last_seen(d),
                 severity_text(d.severity),
-                Text(d.rule.id, style="bold"),
+                Text(short(d.rule.label, RULE_WIDTH), style="bold"),
                 short_list([t.id for t in d.rule.techniques], 1),
                 short_list([short_host(h) for h in d.hosts]),
                 escape(short_list(d.users)),

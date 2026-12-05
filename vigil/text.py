@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
+from collections.abc import Iterable
 from datetime import datetime, timedelta
+from typing import TYPE_CHECKING
 
 from vigil.models import Event
 from vigil.parsing.notable import NOTABLE_EVENTS
+
+if TYPE_CHECKING:
+    from vigil.rules.schema import Rule
 
 # A Windows file or registry path with at least three components, without spaces.
 _PATH = re.compile(r"\\*[^\s\\\"'=]*(?:\\[^\s\\\"'=]+){2,}")
@@ -32,6 +38,17 @@ def clip(text: str, width: int) -> str:
     """One line, cut to ``width`` characters; paths are kept whole (for reports)."""
     flat = " ".join(text.split())
     return flat if len(flat) <= width else flat[: width - 1] + "…"
+
+
+def rule_count(rules: Iterable[Rule]) -> str:
+    """ "16 rules", or "16 built-in and 2,406 Sigma rules" when Sigma rules are loaded."""
+    sources = Counter(rule.source for rule in rules)
+    native, sigma = sources["builtin"], sources["sigma"]
+    if not sigma:
+        return f"{native:,} rules"
+    if not native:
+        return f"{sigma:,} Sigma rules"
+    return f"{native:,} built-in and {sigma:,} Sigma rules"
 
 
 def short(text: str, width: int = 70) -> str:

@@ -12,7 +12,7 @@ names, a few short aliases (user, host, ip, cmd, ...), or any raw EventData
 field name (TargetUserName, GrantedAccess, ...).
 
 The same syntax filters detections in the TUI, with keys for what a detection
-has: sev (that severity or above), rule, tech, tactic, host, user.
+has: sev (that severity or above), rule, tech, tactic, host, user, source (builtin or sigma).
 """
 
 from __future__ import annotations
@@ -44,7 +44,7 @@ DETECTION_ALIASES = {
     "account": "user",
     "computer": "host",
 }
-DETECTION_KEYS = frozenset({"sev", "rule", "tech", "tactic", "host", "user"})
+DETECTION_KEYS = frozenset({"sev", "rule", "tech", "tactic", "host", "user", "source"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,7 +104,9 @@ def parse_detection_filter(text: str) -> Query:
     terms: list[Term] = []
     for term in query.terms:
         if term.key is not None and term.key not in DETECTION_KEYS:
-            errors.append(f"unknown filter {term.key!r} (use sev, rule, tech, tactic, host, user)")
+            errors.append(
+                f"unknown filter {term.key!r} (use sev, rule, tech, tactic, host, user, source)"
+            )
             continue
         if term.key == "sev":
             try:
@@ -177,6 +179,8 @@ def _detection_term(term: Term, d: Detection) -> bool:
     candidates: list[str]
     if term.key == "rule":
         candidates = [d.rule.id, d.rule.title]
+    elif term.key == "source":
+        candidates = [d.rule.source]
     elif term.key == "tech":
         candidates = [f"{t.id} {t.name}" for t in d.rule.techniques]
     elif term.key == "tactic":
@@ -189,6 +193,7 @@ def _detection_term(term: Term, d: Detection) -> bool:
         candidates = [
             d.rule.id,
             d.rule.title,
+            d.rule.source,
             d.details,
             d.severity.label,
             *d.hosts,

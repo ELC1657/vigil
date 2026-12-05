@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
 
-from vigil.engine.matcher import Selector
+from vigil.engine.matcher import EventTest, Selector
 from vigil.models import Severity, Technique
 
 
@@ -14,10 +14,10 @@ from vigil.models import Severity, Technique
 class SingleLogic:
     """Fires once for every event the selector matches."""
 
-    selector: Selector
+    selector: EventTest
 
     @property
-    def selectors(self) -> tuple[Selector, ...]:
+    def selectors(self) -> tuple[EventTest, ...]:
         return (self.selector,)
 
 
@@ -81,7 +81,17 @@ class Rule:
     # counts when it comes after other detections; before them it is marked as
     # preceding activity and left out of the severity raise. See incidents/grouping.py.
     covers_tracks: bool = False
+    # Where the rule comes from: "builtin" (Vigil's YAML format, built-in or --rules)
+    # or "sigma" (a Sigma rule; ``id`` is then the Sigma rule's UUID).
+    source: str = "builtin"
+    # Extra facts shown in the detail view and reports, e.g. Sigma author, status, logsource.
+    meta: tuple[tuple[str, str], ...] = ()
     path: Path | None = field(default=None, compare=False)
+
+    @property
+    def label(self) -> str:
+        """How the rule is named in tables and stories. Sigma rules are always marked."""
+        return f"sigma: {self.title}" if self.source == "sigma" else self.id
 
     @property
     def kind(self) -> str:
@@ -98,8 +108,12 @@ class Rule:
         A technique can serve several tactics (a scheduled task is execution,
         persistence and privilege escalation). Incidents count each detection once,
         by its primary tactic, so a single detection cannot look like a multi-stage attack.
+        Empty for a Sigma rule without ATT&CK tactic tags.
         """
-        return self.techniques[0].tactics[0]
+        for technique in self.techniques:
+            if technique.tactics:
+                return technique.tactics[0]
+        return ""
 
     @property
     def tactics(self) -> tuple[str, ...]:

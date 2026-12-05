@@ -6,7 +6,7 @@ from pathlib import Path
 
 from vigil.models import Detection, Severity
 from vigil.report.model import DETAILS_LENGTH, IncidentSection, Report
-from vigil.text import channel_short, clip, event_summary, span, stamp
+from vigil.text import channel_short, clip, event_summary, rule_count, span, stamp
 
 SEVERITY_MARK = {
     Severity.LOW: "low",
@@ -43,7 +43,7 @@ def _header(r: Report) -> list[str]:
         f"# Vigil report: {cell(Path(r.source).name or r.source)}",
         "",
         f"Source `{r.source}`. Generated {r.generated:%Y-%m-%d %H:%M} UTC by Vigil "
-        f"{r.version} with {len(r.result.rules)} rules.{floor} All times are UTC.",
+        f"{r.version} with {rule_count(r.result.rules)}.{floor} All times are UTC.",
         "",
     ]
 
@@ -118,7 +118,7 @@ def _incident(section: IncidentSection) -> list[str]:
         "|---|---|---|---|---|---|",
     ]
     for row in section.timeline:
-        rule = row.detection.rule.id + (" *(preceding activity)*" if row.preceding else "")
+        rule = cell(row.detection.rule.label) + (" *(preceding activity)*" if row.preceding else "")
         if row.event is None:
             lines.append(f"| | | {rule} | | | *… {row.hidden} more events of this detection* |")
             continue
@@ -142,7 +142,7 @@ def _detections(r: Report) -> list[str]:
     for d in r.detections:
         lines.append(
             f"| {stamp(d.first_seen)} | {_last(d)} | {SEVERITY_MARK[d.severity]} "
-            f"| {d.rule.id} | {', '.join(t.id for t in d.rule.techniques)} "
+            f"| {cell(d.rule.label)} | {', '.join(t.id for t in d.rule.techniques)} "
             f"| {cell(', '.join(h.split('.')[0] for h in d.hosts))} "
             f"| {cell(', '.join(d.users))} | {d.occurrences} | {len(d.events)} "
             f"| {cell(clip(d.details, DETAILS_LENGTH))} |"
