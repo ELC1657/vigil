@@ -55,6 +55,9 @@ class Dashboard(VerticalScroll, can_focus=True):
         with Horizontal(classes="row"):
             yield _box("Scan", "scan-info")
             yield _box("Incidents", "incident-list")
+        if self.result.settings.allowlist is not None:
+            with Horizontal(classes="row"):
+                yield _box("Suppressed by allowlist", "suppressed-list")
 
     def on_mount(self) -> None:
         self.refresh_content()
@@ -86,6 +89,8 @@ class Dashboard(VerticalScroll, can_focus=True):
         self.query_one("#top-accounts", Static).update(_bars(accounts, bar, "-"))
         self.query_one("#scan-info", Static).update(self._scan_table())
         self.query_one("#incident-list", Static).update(self._incident_table())
+        if self.result.settings.allowlist is not None:
+            self.query_one("#suppressed-list", Static).update(self._suppressed_table())
 
     def _scan_table(self) -> Table:
         stats, summary = self.result.stats, self.result.summary
@@ -103,6 +108,37 @@ class Dashboard(VerticalScroll, can_focus=True):
         table.add_row("Channels", f"{len(summary.channels)}  [dim]{channels}[/]")
         fired = len({d.rule.id for d in self.result.detections})
         table.add_row("Rules", f"{rule_count(self.result.rules)} loaded, {fired} fired")
+        settings = self.result.settings
+        if any(r.source == "sigma" for r in self.result.rules):
+            level = settings.sigma_incident_level
+            below = sum(
+                1 for d in self.result.detections if d.rule.source == "sigma" and d.severity < level
+            )
+            table.add_row(
+                "Sigma", f"{level.label}+ for incidents  [dim]{below} below, listed only[/]"
+            )
+        if settings.allowlist is not None:
+            table.add_row("Allowlist", f"{len(self.result.suppressed)} hits suppressed")
+        return table
+
+    def _suppressed_table(self) -> Table | Text:
+        if not self.result.suppressed:
+            return Text("No hits matched the allowlist.", style="dim")
+        table = Table.grid(padding=(0, 2), expand=True)
+        table.add_column(no_wrap=True)
+        table.add_column(no_wrap=True, min_width=10)
+        table.add_column(overflow="ellipsis", no_wrap=True, ratio=1)
+        table.add_column(no_wrap=True)
+        table.add_column(overflow="ellipsis", no_wrap=True, ratio=2)
+        for item in self.result.suppressed:
+            d = item.detection
+            table.add_row(
+                stamp(d.first_seen),
+                severity_text(d.severity),
+                Text(d.rule.label),
+                Text(", ".join(short_host(h) for h in d.hosts)),
+                Text.assemble((item.entry.name, "bold"), ("  " + item.entry.reason, "dim")),
+            )
         return table
 
     def _incident_table(self) -> Table | Text:

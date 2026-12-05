@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import time
 from collections.abc import Iterable
-from datetime import timedelta
 from pathlib import Path
 from typing import ClassVar
 
@@ -20,7 +19,7 @@ from textual.worker import Worker, WorkerState, get_current_worker
 from vigil.models import Event
 from vigil.parsing import FileStats, find_evtx_files
 from vigil.rules import Rule
-from vigil.scan import ScanResult, run_scan
+from vigil.scan import ScanResult, ScanSettings, run_scan
 from vigil.tui.format import stamp
 
 BANNER = r"""
@@ -87,13 +86,13 @@ class LoadScreen(Screen[ScanResult | None]):
         self,
         rules: list[Rule],
         path: Path | None = None,
-        incident_window: timedelta | None = None,
+        settings: ScanSettings | None = None,
         can_cancel: bool = False,
     ) -> None:
         super().__init__()
         self.rules = rules
         self.start_path = path
-        self.incident_window = incident_window
+        self.settings = settings or ScanSettings()
         self.can_cancel = can_cancel
         self.result: ScanResult | None = None
         self.scanned_path: Path | None = None
@@ -207,9 +206,13 @@ class LoadScreen(Screen[ScanResult | None]):
                     raise ScanCancelled
                 self.app.call_from_thread(self._events_seen, seen)
 
-        kwargs = {} if self.incident_window is None else {"incident_window": self.incident_window}
         return run_scan(
-            path, self.rules, progress=on_file, keep_events=True, on_event=on_event, **kwargs
+            path,
+            self.rules,
+            progress=on_file,
+            keep_events=True,
+            on_event=on_event,
+            settings=self.settings,
         )
 
     def _file_done(self, name: str, done: int, total: int, events: int) -> None:

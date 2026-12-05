@@ -18,7 +18,13 @@ from vigil.engine import Engine
 from vigil.models import Event, Severity
 from vigil.parsing import reader as reader_mod
 from vigil.rules import Rule
-from vigil.rules.sigma import SigmaUnsupported, load_sigma, parse_sigma
+from vigil.rules.sigma import (
+    DEFAULT_STATUSES,
+    SigmaUnsupported,
+    load_sigma,
+    parse_sigma,
+    parse_statuses,
+)
 
 ROOT = Path(__file__).parent.parent
 SIGMA_RULES = ROOT / "samples" / "sigma" / "rules" / "windows"
@@ -450,6 +456,169 @@ def test_timeframe_and_deprecated_rules_are_skipped():
         rule({"s": {"A": "1"}, "condition": "s"}, status="deprecated")
 
 
+# --------------------------------------------------------------------------- status filter
+
+
+def test_default_statuses_are_stable_and_test():
+    assert frozenset({"stable", "test"}) == DEFAULT_STATUSES
+    detection = {"s": {"A": "1"}, "condition": "s"}
+    for status in ("stable", "test", "STABLE"):
+        assert rule(detection, status=status).meta
+    assert rule(detection).meta  # no status: a local rule, always loaded
+    for status in ("experimental", "deprecated", "unsupported"):
+        with pytest.raises(SigmaUnsupported) as caught:
+            rule(detection, status=status)
+        assert caught.value.reason == f"status {status}"
+
+
+def test_statuses_can_be_widened_or_narrowed():
+    doc = {
+        "title": "t",
+        "logsource": {"product": "windows", "service": "security"},
+        "detection": {"s": {"A": "1"}, "condition": "s"},
+        "status": "experimental",
+    }
+    assert parse_sigma(doc, statuses=frozenset({"experimental"})).title == "t"
+    with pytest.raises(SigmaUnsupported, match="status test"):
+        parse_sigma({**doc, "status": "test"}, statuses=frozenset({"stable"}))
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("stable,test", {"stable", "test"}),
+        (" Stable , EXPERIMENTAL ", {"stable", "experimental"}),
+        ("deprecated", {"deprecated"}),
+    ],
+)
+def test_parse_statuses(text: str, expected: set[str]):
+    assert parse_statuses(text) == expected
+
+
+@pytest.mark.parametrize(("text", "message"), [("stable,beta", "beta"), (" , ", "no Sigma status")])
+def test_parse_statuses_rejects_bad_input(text: str, message: str):
+    with pytest.raises(ValueError, match=message):
+        parse_statuses(text)
+
+
+def test_load_sigma_counts_status_skips_like_other_reasons(tmp_path: Path):
+    write(tmp_path, "stable.yml", GOOD + "status: stable\n")
+    write(tmp_path, "exp.yml", GOOD.replace("1111-1111", "2222-2222") + "status: experimental\n")
+    write(tmp_path, "exp2.yml", GOOD.replace("1111-1111", "3333-3333") + "status: experimental\n")
+    write(tmp_path, "dep.yml", GOOD.replace("1111-1111", "4444-4444") + "status: deprecated\n")
+    result = load_sigma([tmp_path])
+    assert [r.title for r in result.rules] == ["Whoami"]
+    assert result.reasons() == [("status experimental", 2), ("status deprecated", 1)]
+    wide = load_sigma([tmp_path], statuses=frozenset({"stable", "experimental"}))
+    assert len(wide.rules) == 3
+
+
+def test_cli_sigma_status_option(tmp_path: Path):
+    write(tmp_path, "exp.yml", GOOD + "status: experimental\n")
+    result = runner.invoke(app, ["rules", "--no-builtin", "--sigma", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    assert "0 rules loaded" in result.output
+    assert "status experimental" in result.output
+    result = runner.invoke(
+        app,
+        ["rules", "--no-builtin", "--sigma", str(tmp_path), "--sigma-status", "test,experimental"],
+    )
+    assert result.exit_code == 0, result.output
+    assert "1 rules loaded" in result.output
+    bad = runner.invoke(app, ["rules", "--sigma", str(tmp_path), "--sigma-status", "beta"])
+    assert bad.exit_code == 2
+    assert "unknown Sigma status beta" in bad.output
+
+
+# --------------------------------------------------------------------------- incident level
+
+
+def _level_rules(tmp_path: Path, low_level: str = "low") -> list[Rule]:
+    """Two Sigma rules on the same whoami event: one high, one ``low_level``."""
+    tmp_path.mkdir(exist_ok=True)
+    write(tmp_path, "high.yml", GOOD.replace("level: medium", "level: high"))
+    write(
+        tmp_path,
+        "low.yml",
+        GOOD.replace("1111-1111", "2222-2222")
+        .replace("title: Whoami", "title: Whoami low")
+        .replace("level: medium", f"level: {low_level}"),
+    )
+    return load_sigma([tmp_path]).rules
+
+
+def test_low_sigma_detections_do_not_create_incidents(tmp_path: Path, logs: Path):
+    from vigil.scan import ScanSettings, run_scan
+
+    rules = _level_rules(tmp_path / "rules")
+    default = run_scan(logs, rules)
+    assert len(default.detections) == 2  # still listed
+    assert default.incidents == []
+    assert default.settings.sigma_incident_level is Severity.MEDIUM
+    low = run_scan(logs, rules, settings=ScanSettings(sigma_incident_level=Severity.LOW))
+    assert len(low.incidents) == 1
+    high_only = run_scan(logs, rules, settings=ScanSettings(sigma_incident_level=Severity.HIGH))
+    assert high_only.incidents == []
+
+
+def test_medium_sigma_detections_still_link_by_default(tmp_path: Path, logs: Path):
+    from vigil.scan import run_scan
+
+    rules = _level_rules(tmp_path / "rules", low_level="medium")
+    assert len(run_scan(logs, rules).incidents) == 1
+
+
+def test_incident_level_never_applies_to_vigil_rules(builtin_low: Rule):
+    from vigil.models import Detection
+    from vigil.scan import ScanSettings, counts_for_incidents
+
+    detection = Detection(rule=builtin_low, events=[make_event(1102)])
+    strict = ScanSettings(sigma_incident_level=Severity.CRITICAL)
+    assert builtin_low.severity is Severity.LOW
+    assert counts_for_incidents(detection, strict)
+
+
+@pytest.fixture
+def builtin_low() -> Rule:
+    from vigil.rules import BUILTIN_DIR, load_rules
+
+    rules, _ = load_rules([BUILTIN_DIR])
+    return next(r for r in rules if r.id == "event-log-cleared")
+
+
+def test_cli_sigma_incident_level(tmp_path: Path, logs: Path):
+    _level_rules(tmp_path / "rules")
+    base = ["scan", str(logs), "--no-builtin", "--sigma", str(tmp_path / "rules")]
+    out = tmp_path / "out.json"
+    result = runner.invoke(app, [*base, "--json", str(out)])
+    assert result.exit_code == 0, result.output
+    assert "No incidents" in result.output
+    assert "1 Sigma detections below medium are listed above but not used" in result.output
+    data = json.loads(out.read_text())
+    assert len(data["detections"]) == 2
+    assert data["settings"]["sigma_incident_level"] == "medium"
+    result = runner.invoke(app, [*base, "--sigma-incident-level", "low"])
+    assert result.exit_code == 0, result.output
+    assert "1 incidents" in result.output
+    bad = runner.invoke(app, [*base, "--sigma-incident-level", "urgent"])
+    assert bad.exit_code == 2
+
+
+def test_report_notes_the_sigma_incident_level(tmp_path: Path, logs: Path):
+    _level_rules(tmp_path / "rules")
+    out = tmp_path / "r.md"
+    result = runner.invoke(
+        app,
+        ["report", str(logs), "--sigma", str(tmp_path / "rules"), "--sigma-incident-level", "high"],
+    )
+    assert result.exit_code == 0, result.output
+    result = runner.invoke(
+        app, ["report", str(logs), "--sigma", str(tmp_path / "rules"), "-o", str(out)]
+    )
+    assert result.exit_code == 0, result.output
+    assert "Sigma detections below medium severity are listed" in out.read_text()
+
+
 # --------------------------------------------------------------------------- loading
 
 
@@ -694,7 +863,9 @@ def test_full_sigmahq_windows_set_loads_and_scans_in_seconds(sigmahq: Path, samp
     loaded = load_sigma([sigmahq])
     load_time = time.perf_counter() - start
     assert len(loaded.rules) > 2000
-    assert len(loaded.skipped) < 50
+    unsupported = [s for s in loaded.skipped if not s.reason.startswith("status ")]
+    assert len(unsupported) < 50
+    assert dict(loaded.reasons()).get("status experimental", 0) > 100
     start = time.perf_counter()
     result = run_scan(samples_dir, loaded.rules)
     scan_time = time.perf_counter() - start

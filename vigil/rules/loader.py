@@ -270,6 +270,13 @@ def _selector(block: dict[str, Any], where: str) -> Selector:
     return Selector(match=match, exclude=exclude)
 
 
+def parse_selector(block: dict[str, Any], where: str) -> Selector:
+    """A ``match`` (map or list of maps) plus optional ``exclude``, as in a rule.
+
+    Also used by the allowlist, so suppressions are written in the rule syntax."""
+    return _selector(block, where)
+
+
 def _require(logic: dict[str, Any], keys: tuple[str, ...], kind: str) -> None:
     for key in keys:
         if key not in logic:

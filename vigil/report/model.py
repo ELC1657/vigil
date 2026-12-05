@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from vigil import __version__
+from vigil.allowlist import Suppressed
 from vigil.coverage import Cell, build_matrix
 from vigil.incidents import story
 from vigil.models import Detection, Event, Incident, Severity
@@ -37,7 +38,14 @@ SIGMA_LIMITATION = (
     "Rules using unsupported features were skipped (`vigil rules --sigma PATH` lists them), "
     "field names follow Sysmon (with a mapping for Security 4688), and community rules "
     "have not been reviewed for this data: expect more false positives than from the "
-    "built-in rules."
+    "built-in rules. Sigma detections below {level} severity are listed but do not "
+    "create or join incidents (`--sigma-incident-level`)."
+)
+
+ALLOWLIST_LIMITATION = (
+    "Hits matching the allowlist `{path}` are not counted as detections or used for "
+    "incidents. They are listed under 'Suppressed by allowlist' with the entry that "
+    "matched: review that list, because an allowlist that is too broad hides real activity."
 )
 
 
@@ -73,6 +81,14 @@ class Report:
     @property
     def by_severity(self) -> Counter[Severity]:
         return Counter(d.severity for d in self.detections)
+
+    @property
+    def suppressed(self) -> list[Suppressed]:
+        return self.result.suppressed
+
+    @property
+    def allowlist_used(self) -> bool:
+        return self.result.settings.allowlist is not None
 
     @property
     def techniques_seen(self) -> int:
@@ -112,7 +128,10 @@ def build_report(
 def _limitations(result: ScanResult, window: str) -> list[str]:
     texts = [text.format(rules=rule_count(result.rules), window=window) for text in LIMITATIONS]
     if any(rule.source == "sigma" for rule in result.rules):
-        texts.append(SIGMA_LIMITATION)
+        texts.append(SIGMA_LIMITATION.format(level=result.settings.sigma_incident_level.label))
+    allowlist = result.settings.allowlist
+    if allowlist is not None:
+        texts.append(ALLOWLIST_LIMITATION.format(path=allowlist.path or "given"))
     return texts
 
 

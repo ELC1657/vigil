@@ -222,7 +222,25 @@ LEVELS = {
     "critical": Severity.CRITICAL,
 }
 
-_SKIP_STATUS = {"deprecated", "unsupported"}
+# Sigma rule statuses, most mature first. Only DEFAULT_STATUSES are loaded unless
+# asked otherwise: experimental rules are new and often noisy, and deprecated and
+# unsupported ones are kept in SigmaHQ for reference only.
+STATUSES = ("stable", "test", "experimental", "deprecated", "unsupported")
+DEFAULT_STATUSES = frozenset({"stable", "test"})
+
+
+def parse_statuses(text: str) -> frozenset[str]:
+    """``"stable,test"`` -> a status set. Raises ValueError for an unknown status."""
+    chosen = {part.strip().lower() for part in text.split(",") if part.strip()}
+    unknown = sorted(chosen - set(STATUSES))
+    if unknown:
+        raise ValueError(
+            f"unknown Sigma status {', '.join(unknown)} (choose from {', '.join(STATUSES)})"
+        )
+    if not chosen:
+        raise ValueError(f"no Sigma status given (choose from {', '.join(STATUSES)})")
+    return frozenset(chosen)
+
 
 # Sigma has no "covers tracks" flag. Rules tagged with these techniques get Vigil's
 # covers_tracks behaviour, like the built-in event-log-cleared rule: in an incident
@@ -964,8 +982,14 @@ class SigmaSelector:
 # --------------------------------------------------------------------------- rules
 
 
-def parse_sigma(doc: Any, path: Path | None = None) -> Rule:
-    """One Sigma rule document -> Rule. Raises SigmaUnsupported for anything not run."""
+def parse_sigma(
+    doc: Any, path: Path | None = None, statuses: frozenset[str] = DEFAULT_STATUSES
+) -> Rule:
+    """One Sigma rule document -> Rule. Raises SigmaUnsupported for anything not run.
+
+    A rule whose status is not in ``statuses`` is skipped as "status <name>". A rule
+    with no status at all is kept: it is usually a local rule, not one from SigmaHQ.
+    """
     if not isinstance(doc, dict):
         raise SigmaUnsupported("not a Sigma rule", "the file is not a YAML mapping")
     if "correlation" in doc:
@@ -975,7 +999,7 @@ def parse_sigma(doc: Any, path: Path | None = None) -> Rule:
     if "detection" not in doc or "logsource" not in doc or "title" not in doc:
         raise SigmaUnsupported("not a Sigma rule", "no title, logsource or detection")
     status = str(doc.get("status") or "").lower()
-    if status in _SKIP_STATUS:
+    if status and status not in statuses:
         raise SigmaUnsupported(f"status {status}")
 
     branches, logsource = _logsource(doc["logsource"])
@@ -1216,8 +1240,10 @@ class _Bucket:
 # --------------------------------------------------------------------------- loading
 
 
-def load_sigma(paths: Iterable[Path]) -> SigmaLoad:
+def load_sigma(paths: Iterable[Path], statuses: frozenset[str] = DEFAULT_STATUSES) -> SigmaLoad:
     """Load every .yml/.yaml Sigma rule under the given files or folders.
+
+    Rules whose status is not in ``statuses`` are skipped as "status <name>".
 
     Never raises for a rule: unreadable, invalid or unsupported files are listed in
     ``skipped`` with a reason. A missing path is reported the same way.
@@ -1235,11 +1261,13 @@ def load_sigma(paths: Iterable[Path]) -> SigmaLoad:
         )
         for file in files:
             result.files += 1
-            _load_file(file, result, seen)
+            _load_file(file, result, seen, statuses)
     return result
 
 
-def _load_file(file: Path, result: SigmaLoad, seen: dict[str, Path]) -> None:
+def _load_file(
+    file: Path, result: SigmaLoad, seen: dict[str, Path], statuses: frozenset[str]
+) -> None:
     title = ""
     try:
         docs = list(yaml.load_all(file.read_text(encoding="utf-8"), Loader=_YAML_LOADER))
@@ -1247,7 +1275,7 @@ def _load_file(file: Path, result: SigmaLoad, seen: dict[str, Path]) -> None:
         if len(docs) != 1:
             raise SigmaUnsupported("multi-document rule (action: global)")
         title = str(docs[0].get("title") or "") if isinstance(docs[0], dict) else ""
-        rule = parse_sigma(docs[0], file)
+        rule = parse_sigma(docs[0], file, statuses)
     except SigmaUnsupported as exc:
         result.skipped.append(SkippedRule(file, exc.reason, exc.detail, title))
         return

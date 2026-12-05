@@ -25,9 +25,12 @@ order, and how sure are we?". Vigil answers those offline, from the files alone:
   [docs/VALIDATION.md](docs/VALIDATION.md) lists what fires, what is a false
   positive and what is missed, with the reason for each.
 - **Community rules too.** `--sigma` runs [SigmaHQ](https://github.com/SigmaHQ/sigma)
-  rules next to the built-in ones (2,406 of the 2,427 Windows rules load), always
-  marked as Sigma, with the ones it cannot run listed and explained instead of
-  silently dropped.
+  rules next to the built-in ones (2,228 of the 2,427 Windows rules load with the
+  default stable and test statuses), always marked as Sigma, with the ones it cannot
+  run listed and explained instead of silently dropped.
+- **Tunable, never silent.** An allowlist suppresses known-benign hits by rule and
+  by host, account, process or command line, and every suppressed hit is still
+  listed with the entry that matched it.
 
 ## Install
 
@@ -64,7 +67,7 @@ With the SigmaHQ Windows rules as well (see [Sigma rules](#sigma-rules)):
 ```bash
 python scripts/get_samples.py --sigma                                         # also SigmaHQ, pinned commit
 vigil rules --sigma samples/sigma/rules/windows                               # what loads, what is skipped and why
-vigil tui samples/EVTX-ATTACK-SAMPLES --sigma samples/sigma/rules/windows     # built-in + 2,406 Sigma rules
+vigil tui samples/EVTX-ATTACK-SAMPLES --sigma samples/sigma/rules/windows     # built-in + 2,228 Sigma rules
 vigil scan samples/EVTX-ATTACK-SAMPLES --no-builtin --sigma samples/sigma/rules/windows  # Sigma only
 ```
 
@@ -122,7 +125,38 @@ every incident with its story, links and timeline, the detection table with
 details, ATT&CK techniques seen against those covered, and the limitations below.
 `--html` (or an `.html` file name) writes a single self-contained HTML file in the
 UI's dark style, with no scripts or external assets, which also prints cleanly on
-white paper. Both take `--min-severity`, `--incident-window` and `--rules`.
+white paper. Both take `--min-severity`, `--incident-window`, `--rules`, `--sigma`
+and `--allowlist` (and so does `vigil tui`, except `--min-severity`).
+
+### Allowlist
+
+`--allowlist FILE` suppresses known-benign hits: the backup agent that reinstalls
+its service, the helpdesk jump host that runs ProcDump, the patch tool's scheduled
+tasks. Each entry names the rules it applies to (rule id, Sigma UUID or title, or
+`*`) and can narrow them with event conditions in the same `match`/`exclude`
+syntax as [rules](#how-rules-work), plus two short names: `host` (the computer)
+and `account` (the acting or the target account).
+
+```yaml
+allow:
+  - name: helpdesk-procdump
+    reason: Support collects lsass dumps for Microsoft cases, only from the IT jump host.
+    rules: [lsass-memory-access]
+    match:
+      host: ITJUMP01.corp.example
+      process|endswith: \Sysinternals\procdump64.exe
+```
+
+Suppressed hits are **never dropped**. They leave the detections and incidents but
+are counted and listed separately as *suppressed by allowlist*, each next to the
+entry and reason that matched: in the terminal output, `--json`
+(`suppressed_by_allowlist`), both reports and the UI dashboard. A detection is
+suppressed only when every one of its events matches; if only some do, it is kept
+and its "why it matched" text says how many did. Entries naming no loaded rule are
+reported, since that is usually a typo, and an invalid file stops the scan with
+exit code 2. [docs/allowlist.example.yml](docs/allowlist.example.yml) documents
+every key and includes one entry for the sample datasets (the lab host whose logs
+were cleared before each recording).
 
 ### Detections
 
@@ -332,7 +366,7 @@ the detections filter takes `source:sigma` or `source:builtin`.
 | `tags` | `attack.tNNNN[.NNN]` → ATT&CK techniques; tactic tags (`attack.credential-access`, `attack.stealth`, ...) → their tactics, for every technique of the rule |
 | `falsepositives`, `references`, `description`, `author`, `status` | the detail view and reports |
 | Log-clearing rules (T1070.001 / T1685.005) | treated like the built-in `event-log-cleared`: [preceding activity or covering tracks](#incidents) depending on order |
-| `status: deprecated` or `unsupported` | skipped |
+| `status` | only `stable` and `test` load by default; `--sigma-status` chooses (below) |
 
 **Logsources** (`product: windows`):
 
@@ -359,22 +393,42 @@ every file). For the pinned SigmaHQ commit:
 
 | Skipped | Reason |
 |---:|---|
+| 181 | `status: experimental` (not loaded by default, see below) |
 | 7 | `base64offset` modifier |
-| 7 | `file_access` logsource (no Windows log Vigil reads records it) |
-| 3 | `fieldref` modifier |
-| 1 each | a keyword with `re`, the `ldap` service, `file_rename`, a rule with no category or service |
+| 6 | `file_access` logsource (no Windows log Vigil reads records it) |
+| 1 each | `fieldref`, a keyword with `re`, the `ldap` service, `file_rename`, a rule with no category or service |
+
+**Noise controls.** Two options keep a large community rule set from flooding
+the incidents:
+
+- `--sigma-status` (default `stable,test`) chooses which Sigma statuses load.
+  Experimental rules are new and often noisy; `--sigma-status
+  stable,test,experimental` adds them. Deprecated and unsupported rules can be
+  loaded the same way. Rules with no status (usually your own) always load.
+  Rules left out are counted by status like the other skip reasons.
+- `--sigma-incident-level` (default `medium`): Sigma detections below this level
+  are still listed in the detections table, the reports, the UI and `--json`, but
+  do not create or join incidents. The built-in and your own Vigil rules are never
+  affected, so a low built-in log clear still links into incidents.
+
+On the samples, built-in plus Sigma rules give **108 incidents with the defaults**,
+down from 119 with every status and level; `--sigma-incident-level high` gives 73,
+the built-in rules alone 8. The number stays high because the samples are separate
+attack recordings: 82 of the 108 incidents have all their events in one sample
+file, so each is one recorded attack, not unrelated alerts chained together
+([details](docs/SIGMA_VALIDATION.md#incidents)).
 
 **Speed.** Thousands of rules cannot each look at every event. Rules are indexed
 by the channel and event ID their logsource reads, and a rule whose condition
 requires a file name (`Image|endswith: '\rundll32.exe'` or `OriginalFileName:
 'RUNDLL32.EXE'`) is only offered events with that name; lists of values are
 checked in one step (a set lookup, `str.endswith` with a tuple, one regex). On
-the samples, the full Windows set loads in about 1.3 s and scans 37,364 events
-in about 2.7 s (the built-in rules alone: under a second).
+the samples, the Windows set loads in about 1.2 s and scans 37,364 events in about
+2.7 s (the built-in rules alone: under a second).
 
 **Validation.** [docs/SIGMA_VALIDATION.md](docs/SIGMA_VALIDATION.md), generated by
 `scripts/validate_sigma.py`, runs the pinned SigmaHQ Windows rules over the samples:
-343 rules fire, on 204 of the 278 files. Sigma catches **12 of the 27 known misses**
+331 rules fire, on 201 of the 278 files. Sigma catches **12 of the 27 known misses**
 of the built-in rules with a rule for the same technique, for example the
 rdrleakdiag LSASS dump (a command-line rule), Startup-folder persistence, the
 User Shell Folders change, `schtasks /create` without a 4698, a modified
@@ -441,7 +495,10 @@ flowchart LR
     loader --> engine
     sigma --> engine
     engine --> post["engine.postprocess<br/>suppress · merge · group repeats · details"]
-    post --> incidents["incidents.grouping<br/>link entities · order · severity · IDs"]
+    allowyaml["allowlist YAML<br/>--allowlist"] --> allow["allowlist<br/>suppressed, still listed"]
+    post --> allow
+    allow --> incidents["incidents.grouping<br/>link entities · order · severity · IDs<br/>Sigma from --sigma-incident-level"]
+    allow --> result
     normalise --> summary["parsing.summary<br/>hosts · channels · notable events"]
     incidents --> result[("ScanResult")]
     summary --> result
@@ -507,11 +564,15 @@ right incident even if rule changes move it in the list.
   `OriginalFileName`, hashes and `IntegrityLevel` in Sysmon's form, and logs
   `SubjectUserName` without the domain, so some rules match only Sysmon.
 - **Sigma rules are unreviewed and noisier.** The community rules were not
-  reviewed against these samples the way the built-in rules were, and with all of
-  them loaded incidents grow larger (119 on the samples instead of 8). Sigma tags
+  reviewed against these samples the way the built-in rules were, and with them
+  loaded there are many more incidents (108 on the samples with the default noise
+  controls, instead of 8). Sigma tags
   carry no technique names, so techniques Vigil does not know show as IDs only.
 - **Only `.evtx`.** JSON exports such as OTRF Security-Datasets need their own
   reader into the same event model.
+- **The allowlist is only as good as its entries.** An entry that names a rule but
+  no host or account suppresses that rule everywhere, including the attack that
+  looks like the routine job. Keep entries narrow and review the suppressed list.
 - **Validated on public lab datasets**, not on production logs, which are larger
   and noisier.
 

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
 from pathlib import Path
 from typing import ClassVar
 
@@ -10,7 +9,7 @@ from textual.app import App
 from textual.binding import Binding, BindingType
 
 from vigil.rules import Rule
-from vigil.scan import ScanResult
+from vigil.scan import ScanResult, ScanSettings
 from vigil.tui.help import HelpScreen
 from vigil.tui.load import LoadScreen
 from vigil.tui.main import MainScreen
@@ -54,12 +53,12 @@ class VigilApp(App[None]):
         self,
         rules: list[Rule],
         path: Path | None = None,
-        incident_window: timedelta | None = None,
+        settings: ScanSettings | None = None,
     ) -> None:
         super().__init__()
         self.rules = rules
         self.start_path = path
-        self.incident_window = incident_window
+        self.settings = settings or ScanSettings()
         self.source = ""
         self._themes: list[str] = []
         self._theme_index = 0
@@ -79,7 +78,7 @@ class VigilApp(App[None]):
 
     def open_loader(self, path: Path | None) -> None:
         can_cancel = isinstance(self.screen, MainScreen)
-        loader = LoadScreen(self.rules, path, self.incident_window, can_cancel=can_cancel)
+        loader = LoadScreen(self.rules, path, self.settings, can_cancel=can_cancel)
         self.push_screen(loader, callback=lambda result: self._loaded(loader, result))
 
     def _loaded(self, loader: LoadScreen, result: ScanResult | None) -> None:

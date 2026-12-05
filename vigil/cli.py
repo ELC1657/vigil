@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from collections import Counter
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Annotated, Any
@@ -17,14 +18,24 @@ from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn, T
 from rich.table import Table
 
 from vigil import __version__
+from vigil.allowlist import Allowlist, AllowlistError, Suppressed, load_allowlist
 from vigil.incidents import ESCALATE_AT, story
 from vigil.models import Detection, Incident, Severity
 from vigil.parsing import FileStats, find_evtx_files
 from vigil.parsing.notable import NOTABLE_EVENTS
 from vigil.report import build_report, render_html, render_markdown
-from vigil.rules import BUILTIN_DIR, Rule, RuleError, SigmaLoad, load_rules, load_sigma
+from vigil.rules import (
+    BUILTIN_DIR,
+    DEFAULT_STATUSES,
+    Rule,
+    RuleError,
+    SigmaLoad,
+    load_rules,
+    load_sigma,
+    parse_statuses,
+)
 from vigil.rules.loader import parse_window
-from vigil.scan import ScanResult, run_scan
+from vigil.scan import DEFAULT_SIGMA_INCIDENT_LEVEL, ScanResult, ScanSettings, run_scan
 from vigil.text import short
 
 app = typer.Typer(
@@ -61,6 +72,43 @@ SigmaOption = Annotated[
 ]
 
 
+SigmaStatusOption = Annotated[
+    str,
+    typer.Option(
+        "--sigma-status",
+        help=(
+            "Sigma rule statuses to load, comma-separated: stable, test, experimental, "
+            "deprecated, unsupported. Rules with no status are always loaded."
+        ),
+    ),
+]
+SIGMA_STATUS_DEFAULT = ",".join(sorted(DEFAULT_STATUSES))
+SigmaLevelOption = Annotated[
+    str,
+    typer.Option(
+        "--sigma-incident-level",
+        help=(
+            "Sigma detections below this severity are still listed but do not create or "
+            "join incidents. Vigil's own rules are not affected."
+        ),
+    ),
+]
+IncidentWindowOption = Annotated[
+    str,
+    typer.Option(
+        "--incident-window",
+        help="Max gap between related detections in one incident, e.g. 30m, 1h, 1d.",
+    ),
+]
+AllowlistOption = Annotated[
+    Path | None,
+    typer.Option(
+        "--allowlist",
+        help="YAML file of known-benign hits to suppress (see docs/allowlist.example.yml).",
+    ),
+]
+
+
 @app.callback()
 def main(
     verbose: Annotated[bool, typer.Option("--verbose", "-v", help="Debug logging.")] = False,
@@ -93,27 +141,24 @@ def scan(
         typer.Option("--json", help="Write summary and detections as JSON to this file."),
     ] = None,
     top: Annotated[int, typer.Option(help="Rows to show in the top-N tables.")] = 10,
-    incident_window: Annotated[
-        str,
-        typer.Option(
-            "--incident-window",
-            help="Max gap between related detections in one incident, e.g. 30m, 1h, 1d.",
-        ),
-    ] = "1h",
+    incident_window: IncidentWindowOption = "1h",
     timelines: Annotated[
         bool, typer.Option("--timelines", help="Print a timeline for each incident.")
     ] = False,
+    sigma_status: SigmaStatusOption = SIGMA_STATUS_DEFAULT,
+    sigma_incident_level: SigmaLevelOption = DEFAULT_SIGMA_INCIDENT_LEVEL.label,
+    allowlist: AllowlistOption = None,
 ) -> None:
     """Parse logs, run the detection rules and print what was found."""
     try:
         floor = Severity.parse(min_severity)
-        window = parse_window(incident_window)
-    except (ValueError, RuleError) as exc:
+    except ValueError as exc:
         err_console.print(f"[red]{exc}[/]")
         raise typer.Exit(2) from None
-    loaded = _load_rules_or_exit(rules, no_builtin, sigma)
+    settings = _settings_or_exit(incident_window, sigma_incident_level, allowlist)
+    loaded = _load_rules_or_exit(rules, no_builtin, sigma, sigma_status, settings.allowlist)
 
-    result = _scan_with_progress(path, loaded, window)
+    result = _scan_with_progress(path, loaded, settings)
 
     shown = result.at_least(floor)
     incidents = result.incidents_at_least(floor)
@@ -122,9 +167,11 @@ def scan(
     in_incident = {id(d) for i in result.incidents for d in i.detections}
     standalone = sum(1 for d in shown if id(d) not in in_incident)
     _print_incidents(incidents, standalone, floor, incident_window)
+    _print_incident_level_note(result)
     if timelines:
         for incident in incidents:
             _print_timeline(incident)
+    _print_suppressed(result)
 
     if json_out is not None:
         payload = _result_dict(result, shown, incidents, top)
@@ -153,30 +200,28 @@ def report(
             "--min-severity", "-s", help="Only report low, medium, high or critical and up."
         ),
     ] = "low",
-    incident_window: Annotated[
-        str,
-        typer.Option(
-            "--incident-window",
-            help="Max gap between related detections in one incident, e.g. 30m, 1h, 1d.",
-        ),
-    ] = "1h",
+    incident_window: IncidentWindowOption = "1h",
+    sigma_status: SigmaStatusOption = SIGMA_STATUS_DEFAULT,
+    sigma_incident_level: SigmaLevelOption = DEFAULT_SIGMA_INCIDENT_LEVEL.label,
+    allowlist: AllowlistOption = None,
 ) -> None:
     """Write a Markdown or HTML report: summary, incidents, detections, ATT&CK, limitations."""
     try:
         floor = Severity.parse(min_severity)
-        window = parse_window(incident_window)
-    except (ValueError, RuleError) as exc:
+    except ValueError as exc:
         err_console.print(f"[red]{exc}[/]")
         raise typer.Exit(2) from None
+    settings = _settings_or_exit(incident_window, sigma_incident_level, allowlist)
     as_html = html or (output is not None and output.suffix.lower() in {".html", ".htm"})
     target = output or Path("report.html" if as_html else "report.md")
-    loaded = _load_rules_or_exit(rules, no_builtin, sigma)
-    result = _scan_with_progress(path, loaded, window)
+    loaded = _load_rules_or_exit(rules, no_builtin, sigma, sigma_status, settings.allowlist)
+    result = _scan_with_progress(path, loaded, settings)
     built = build_report(result, path, floor=floor, window=incident_window)
     target.write_text(render_html(built) if as_html else render_markdown(built), encoding="utf-8")
+    suppressed = f", {len(result.suppressed)} suppressed by allowlist" if allowlist else ""
     err_console.print(
         f"[green]wrote[/] {target}: {len(built.detections)} detections, "
-        f"{len(built.incidents)} incidents"
+        f"{len(built.incidents)} incidents{suppressed}"
     )
 
 
@@ -188,24 +233,17 @@ def tui(
     rules: RulesOption = None,
     no_builtin: NoBuiltinOption = False,
     sigma: SigmaOption = None,
-    incident_window: Annotated[
-        str,
-        typer.Option(
-            "--incident-window",
-            help="Max gap between related detections in one incident, e.g. 30m, 1h, 1d.",
-        ),
-    ] = "1h",
+    incident_window: IncidentWindowOption = "1h",
+    sigma_status: SigmaStatusOption = SIGMA_STATUS_DEFAULT,
+    sigma_incident_level: SigmaLevelOption = DEFAULT_SIGMA_INCIDENT_LEVEL.label,
+    allowlist: AllowlistOption = None,
 ) -> None:
     """Open the interactive terminal UI."""
-    try:
-        window = parse_window(incident_window)
-    except RuleError as exc:
-        err_console.print(f"[red]{exc}[/]")
-        raise typer.Exit(2) from None
-    loaded = _load_rules_or_exit(rules, no_builtin, sigma)
+    settings = _settings_or_exit(incident_window, sigma_incident_level, allowlist)
+    loaded = _load_rules_or_exit(rules, no_builtin, sigma, sigma_status, settings.allowlist)
     from vigil.tui import VigilApp  # Textual loads only when the UI is used
 
-    VigilApp(loaded, path, incident_window=window).run()
+    VigilApp(loaded, path, settings=settings).run()
 
 
 @app.command("rules")
@@ -216,6 +254,7 @@ def rules_command(
     skipped: Annotated[
         bool, typer.Option("--skipped", help="With --sigma: list every skipped Sigma file.")
     ] = False,
+    sigma_status: SigmaStatusOption = SIGMA_STATUS_DEFAULT,
 ) -> None:
     """List the loaded rules, or show why a rule file is invalid.
 
@@ -240,18 +279,50 @@ def rules_command(
             )
         console.print(table)
     if sigma:
-        _print_sigma_load(_load_sigma_or_exit(sigma), skipped)
+        _print_sigma_load(_load_sigma_or_exit(sigma, _statuses_or_exit(sigma_status)), skipped)
 
 
 # --------------------------------------------------------------------------- helpers
 
 
+def _settings_or_exit(window: str, sigma_level: str, allowlist: Path | None) -> ScanSettings:
+    try:
+        settings = ScanSettings(
+            incident_window=parse_window(window),
+            sigma_incident_level=Severity.parse(sigma_level),
+        )
+    except (ValueError, RuleError) as exc:
+        err_console.print(f"[red]{exc}[/]")
+        raise typer.Exit(2) from None
+    if allowlist is None:
+        return settings
+    try:
+        loaded = load_allowlist(allowlist)
+    except AllowlistError as exc:
+        err_console.print(f"[red]allowlist error:[/] {escape(str(exc))}")
+        raise typer.Exit(2) from None
+    return replace(settings, allowlist=loaded)
+
+
+def _statuses_or_exit(text: str) -> frozenset[str]:
+    try:
+        return parse_statuses(text)
+    except ValueError as exc:
+        err_console.print(f"[red]{exc}[/]")
+        raise typer.Exit(2) from None
+
+
 def _load_rules_or_exit(
-    extra: list[Path] | None, no_builtin: bool, sigma: list[Path] | None = None
+    extra: list[Path] | None,
+    no_builtin: bool,
+    sigma: list[Path] | None = None,
+    sigma_status: str = SIGMA_STATUS_DEFAULT,
+    allowlist: Allowlist | None = None,
 ) -> list[Rule]:
+    statuses = _statuses_or_exit(sigma_status)
     loaded = _load_native_or_exit(extra, no_builtin, allow_none=bool(sigma))
     if sigma:
-        result = _load_sigma_or_exit(sigma)
+        result = _load_sigma_or_exit(sigma, statuses)
         loaded += result.rules
         note = (
             f"; {len(result.skipped)} skipped (vigil rules --sigma ... shows why)"
@@ -259,6 +330,14 @@ def _load_rules_or_exit(
             else ""
         )
         err_console.print(f"[dim]sigma: {len(result.rules)} rules loaded{note}[/]")
+    if allowlist is not None:
+        for entry in allowlist.unused(loaded):
+            # Not an error: the same allowlist is shared across scans with different rules.
+            err_console.print(
+                f"[yellow]allowlist:[/] entry {escape(entry.name)!r} names no loaded rule "
+                f"({escape(', '.join(entry.rules))})"
+            )
+        err_console.print(f"[dim]allowlist: {len(allowlist.entries)} entries[/]")
     return loaded
 
 
@@ -280,12 +359,14 @@ def _load_native_or_exit(
     return loaded
 
 
-def _load_sigma_or_exit(paths: list[Path]) -> SigmaLoad:
+def _load_sigma_or_exit(
+    paths: list[Path], statuses: frozenset[str] = DEFAULT_STATUSES
+) -> SigmaLoad:
     missing = [p for p in paths if not p.exists()]
     if missing:
         err_console.print(f"[red]Sigma path not found:[/] {', '.join(map(str, missing))}")
         raise typer.Exit(2)
-    result = load_sigma(paths)
+    result = load_sigma(paths, statuses)
     if not result.rules and not result.skipped:
         err_console.print(f"[red]No .yml Sigma rules in[/] {', '.join(map(str, paths))}")
         raise typer.Exit(2)
@@ -335,7 +416,7 @@ def _print_sigma_load(result: SigmaLoad, list_skipped: bool) -> None:
         console.print("[dim]--skipped lists every skipped file with the detail[/]")
 
 
-def _scan_with_progress(path: Path, rules: list[Rule], window: timedelta) -> ScanResult:
+def _scan_with_progress(path: Path, rules: list[Rule], settings: ScanSettings) -> ScanResult:
     """Scan with a progress bar on stderr, so stdout stays clean for the results."""
     try:
         total_files = len(find_evtx_files(path))
@@ -361,7 +442,7 @@ def _scan_with_progress(path: Path, rules: list[Rule], window: timedelta) -> Sca
         def on_file(file: FileStats, done: int, _total: int) -> None:
             progress.update(task, completed=done, description=file.path.name)
 
-        return run_scan(path, rules, progress=on_file, incident_window=window)
+        return run_scan(path, rules, progress=on_file, settings=settings)
 
 
 def _severity(severity: Severity) -> str:
@@ -507,6 +588,51 @@ def _print_incidents(
     console.print("[dim]↑ raised one level: the incident spans 3 or more ATT&CK tactics[/]")
 
 
+def _print_incident_level_note(result: ScanResult) -> None:
+    level = result.settings.sigma_incident_level
+    below = sum(1 for d in result.detections if d.rule.source == "sigma" and d.severity < level)
+    if below:
+        console.print(
+            f"[dim]{below} Sigma detections below {level.label} are listed above but not "
+            "used for incidents (--sigma-incident-level)[/]"
+        )
+
+
+def _print_suppressed(result: ScanResult) -> None:
+    if result.settings.allowlist is None:
+        return
+    if not result.suppressed:
+        console.print("[dim]Suppressed by allowlist: none[/]")
+        return
+    table = Table(
+        title=f"{len(result.suppressed)} suppressed by allowlist (not in detections or incidents)",
+        title_justify="left",
+        title_style="dim",
+    )
+    table.add_column("First seen (UTC)", no_wrap=True)
+    table.add_column("Severity")
+    table.add_column("Rule", style="cyan", no_wrap=True, overflow="ellipsis", max_width=44)
+    table.add_column("Host", no_wrap=True)
+    table.add_column("Accounts", overflow="ellipsis", max_width=24)
+    table.add_column("Hits", justify="right")
+    table.add_column("Allowlist entry", style="green", overflow="fold")
+    for item in result.suppressed:
+        d = item.detection
+        table.add_row(
+            d.first_seen.strftime("%Y-%m-%d %H:%M:%S"),
+            _severity(d.severity),
+            escape(d.rule.label),
+            _short_list(sorted({h.split(".")[0] for h in d.hosts}, key=str.lower)),
+            _short_list(d.users),
+            str(d.occurrences),
+            escape(item.entry.name),
+        )
+    console.print(table)
+    entries = {id(s.entry): s.entry for s in result.suppressed}.values()
+    for entry in entries:
+        console.print(f"[dim]  {escape(entry.name)}: {escape(entry.reason)}[/]")
+
+
 def _print_timeline(incident: Incident) -> None:
     table = Table(
         title=f"{incident.id} timeline: {incident.severity_reason}",
@@ -582,6 +708,22 @@ def _result_dict(
         "rules": len(result.rules),
         "detections": [detection_dict(d, ids[id(d)]) for d in listed],
         "incidents": [incident_dict(i, ids) for i in incidents],
+        "settings": {
+            "incident_window": str(result.settings.incident_window),
+            "sigma_incident_level": result.settings.sigma_incident_level.label,
+            "allowlist": str(result.settings.allowlist.path)
+            if result.settings.allowlist and result.settings.allowlist.path
+            else None,
+        },
+        "suppressed_by_allowlist": [suppressed_dict(s) for s in result.suppressed],
+    }
+
+
+def suppressed_dict(item: Suppressed) -> dict[str, Any]:
+    return {
+        "allowlist_entry": item.entry.name,
+        "allowlist_reason": item.entry.reason,
+        **detection_dict(item.detection),
     }
 
 

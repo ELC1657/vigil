@@ -22,6 +22,7 @@ def render_markdown(report: Report) -> str:
     lines += _summary(report)
     lines += _incidents(report)
     lines += _detections(report)
+    lines += _suppressed(report)
     lines += _coverage(report)
     lines += _skipped(report)
     lines += ["## Limitations", ""] + [f"- {text}" for text in report.limitations] + [""]
@@ -66,6 +67,8 @@ def _summary(r: Report) -> list[str]:
         ("Incidents", f"{len(r.incidents)} (2+ different rules linked within {r.window})"),
         ("ATT&CK", f"{r.techniques_seen} of {r.techniques_covered} covered techniques seen"),
     ]
+    if r.allowlist_used:
+        rows.insert(6, ("Suppressed by allowlist", f"{len(r.suppressed)} (listed below)"))
     return (
         ["## Summary", "", "| | |", "|---|---|"]
         + [f"| **{name}** | {cell(value)} |" for name, value in rows]
@@ -150,6 +153,30 @@ def _detections(r: Report) -> list[str]:
     lines.append(
         f"\nDetails are cut at {DETAILS_LENGTH} characters; `vigil scan --json` has the full text."
     )
+    return [*lines, ""]
+
+
+def _suppressed(r: Report) -> list[str]:
+    if not r.allowlist_used:
+        return []
+    lines = ["## Suppressed by allowlist", ""]
+    if not r.suppressed:
+        return [*lines, "No hits matched the allowlist.", ""]
+    lines += [
+        "These hits matched an allowlist entry, so they are not in the detections or "
+        "incidents above.",
+        "",
+        "| First seen | Severity | Rule | Host | Accounts | Hits | Allowlist entry | Reason |",
+        "|---|---|---|---|---|---:|---|---|",
+    ]
+    for item in r.suppressed:
+        d = item.detection
+        lines.append(
+            f"| {stamp(d.first_seen)} | {d.severity.label} | {cell(d.rule.label)} "
+            f"| {cell(', '.join(h.split('.')[0] for h in d.hosts))} "
+            f"| {cell(', '.join(d.users))} | {d.occurrences} | {cell(item.entry.name)} "
+            f"| {cell(item.entry.reason)} |"
+        )
     return [*lines, ""]
 
 

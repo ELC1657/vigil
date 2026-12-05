@@ -2,10 +2,20 @@
 
 from vigil.rules.loader import BUILTIN_DIR, RuleError, load_rule_file, load_rules, parse_rule
 from vigil.rules.schema import Rule, SequenceLogic, SingleLogic, ThresholdLogic
-from vigil.rules.sigma import SigmaLoad, SigmaUnsupported, load_sigma, parse_sigma
+from vigil.rules.sigma import (
+    DEFAULT_STATUSES,
+    STATUSES,
+    SigmaLoad,
+    SigmaUnsupported,
+    load_sigma,
+    parse_sigma,
+    parse_statuses,
+)
 
 __all__ = [
     "BUILTIN_DIR",
+    "DEFAULT_STATUSES",
+    "STATUSES",
     "Rule",
     "RuleError",
     "SequenceLogic",
@@ -18,4 +28,5 @@ __all__ = [
     "load_sigma",
     "parse_rule",
     "parse_sigma",
+    "parse_statuses",
 ]

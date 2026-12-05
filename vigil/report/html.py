@@ -92,6 +92,7 @@ def render_html(report: Report) -> str:
             _summary(report),
             _incidents(report),
             _detections(report),
+            _suppressed(report),
             _coverage(report),
             _skipped(report),
             _limitations(report),
@@ -120,7 +121,9 @@ def _header(r: Report, title: str) -> str:
         f"{r.generated:%Y-%m-%d %H:%M} UTC by Vigil {escape(r.version)} with "
         f"{rule_count(r.result.rules)}.{escape(floor)}</div>"
         '<nav><a href="#summary">Summary</a><a href="#incidents">Incidents</a>'
-        '<a href="#detections">Detections</a><a href="#attack">ATT&amp;CK</a>'
+        '<a href="#detections">Detections</a>'
+        + ('<a href="#suppressed">Suppressed</a>' if r.allowlist_used else "")
+        + '<a href="#attack">ATT&amp;CK</a>'
         '<a href="#limitations">Limitations</a></nav></header>'
     )
 
@@ -144,6 +147,8 @@ def _summary(r: Report) -> str:
         ("Channels", f"{len(summary.channels)}: {channels}"),
         ("ATT&CK", f"{r.techniques_seen} of {r.techniques_covered} covered techniques seen"),
     ]
+    if r.allowlist_used:
+        facts.append(("Suppressed by allowlist", f"{len(r.suppressed)} (listed below)"))
     return (
         f'<section id="summary"><h2>Summary</h2><div class="tiles">{tiles}</div>'
         f"{_facts(facts)}</section>"
@@ -252,6 +257,33 @@ def _detection_row(d: Detection) -> str:
         f"<td>{escape(', '.join(d.users))}</td>"
         f'<td class="num">{d.occurrences}</td><td class="num">{len(d.events)}</td>'
         f'<td class="wrap">{escape(clip(d.details, DETAILS_LENGTH))}</td></tr>'
+    )
+
+
+def _suppressed(r: Report) -> str:
+    if not r.allowlist_used:
+        return ""
+    if not r.suppressed:
+        return (
+            '<section id="suppressed"><h2>Suppressed by allowlist</h2>'
+            '<p class="muted">No hits matched the allowlist.</p></section>'
+        )
+    rows = "".join(
+        f"<tr><td>{stamp(s.detection.first_seen)}</td><td>{sev(s.detection.severity)}</td>"
+        f"<td>{escape(s.detection.rule.label)}</td>"
+        f"<td>{escape(', '.join(h.split('.')[0] for h in s.detection.hosts))}</td>"
+        f"<td>{escape(', '.join(s.detection.users))}</td>"
+        f'<td class="num">{s.detection.occurrences}</td>'
+        f'<td>{escape(s.entry.name)}</td><td class="wrap">{escape(s.entry.reason)}</td></tr>'
+        for s in r.suppressed
+    )
+    return (
+        f'<section id="suppressed"><h2>Suppressed by allowlist ({len(r.suppressed)})</h2>'
+        "<p>These hits matched an allowlist entry, so they are not in the detections or "
+        "incidents above.</p>"
+        "<table><tr><th>First seen</th><th>Severity</th><th>Rule</th><th>Host</th>"
+        "<th>Accounts</th><th>Hits</th><th>Allowlist entry</th><th>Reason</th></tr>"
+        f"{rows}</table></section>"
     )
 
 

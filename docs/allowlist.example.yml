@@ -1,0 +1,67 @@
+# Vigil allowlist: known-benign hits to suppress.
+#
+#   vigil scan LOGS --allowlist docs/allowlist.example.yml
+#
+# Suppressed hits are not counted as detections and are not used for incidents,
+# but they are never dropped: the terminal output, --json, reports and the TUI
+# list them under "suppressed by allowlist", next to the entry that matched.
+#
+# Each entry has:
+#   name     unique; shown next to every hit it suppresses
+#   reason   why the activity is benign (a ticket or change number helps the next analyst)
+#   rules    a rule id, Sigma rule id (UUID) or exact rule title, a list of them,
+#            or "*" for every rule
+#   match    optional event conditions, in the same syntax as Vigil rules: a map
+#            (every condition must hold) or a list of maps (any one is enough).
+#            Without match, every hit of the named rules is suppressed.
+#   exclude  optional list of maps; an event matching one is not suppressed
+#
+# On top of the rule field names (computer, subject_user, target_user, process,
+# parent_process, command_line, source_ip, ... or any raw EventData field), two
+# short names can be used:
+#   host     the computer name
+#   account  the acting account (subject_user) or the target account (target_user)
+#
+# A detection is suppressed only when every one of its events matches. If only
+# some do, it is kept and its "why it matched" text says how many matched.
+#
+# Keep entries narrow: name the host and account, not just the rule. An entry
+# that is too broad hides the attack that looks like the routine job.
+
+allow:
+  # Production-style examples. They match nothing in the sample datasets.
+
+  - name: backup-agent-service
+    reason: Backup agent reinstalls its service on every upgrade (CHG-2041).
+    rules: service-installed
+    match:
+      host|endswith: .corp.example
+      ServiceName: BackupAgentSvc
+      ImagePath|endswith: \Program Files\BackupAgent\agent.exe
+
+  - name: helpdesk-procdump
+    reason: Support collects lsass dumps for Microsoft cases with signed ProcDump, only from the IT jump host.
+    rules: [lsass-memory-access]
+    match:
+      host: ITJUMP01.corp.example
+      process|endswith: \Sysinternals\procdump64.exe
+
+  - name: patching-scheduled-tasks
+    reason: The patch tool creates its tasks as the patching service account.
+    rules:
+      - scheduled-task-created
+      - Scheduled Task Creation Via Schtasks.EXE  # a Sigma rule, by title
+    match:
+      account: svc_patch
+      TaskName|startswith: \PatchTool\
+
+  # One for the public sample datasets (scripts/get_samples.py): the lab owners
+  # clear the Security log on this host before each recording, so these clears are
+  # setup, not covering tracks.
+
+  - name: sample-lab-log-resets
+    reason: EVTX-ATTACK-SAMPLES lab host; logs are cleared before each recorded attack.
+    rules: event-log-cleared
+    match:
+      host: 01566s-win16-ir.threebeesco.com
+      account: a-jbrown
